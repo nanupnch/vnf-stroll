@@ -34,13 +34,26 @@ vnfstroll/
   checker.py         independent cost checker (own Dijkstra on the raw link list)
   exact/
     search.py        exact n-stroll search on unweighted graphs (iterative deepening, exhaustive DFS)
-    milp.py          MILP for TOP-1, TOP and TOM on any weighted graph (HiGHS through SciPy)
+    milp.py          MILP for TOP-1, TOP and TOM on any weighted graph, and for several chains sharing
+                     switch capacity (HiGHS through SciPy)
     decomposition.py exact TOP on unweighted fat-trees: best ingress/egress pair plus an exact inner stroll
+    best_first.py    exact TOP on unweighted graphs when some switches are unavailable (best-first over
+                     ingress/egress pairs)
     closed_form.py   closed forms: TOP-1 lower bound, TOP with traffic spread over the pods
     brute_force.py   enumeration of all placements, for tests
-experiments/         one script per result (R1, R2)
+  heuristics/
+    dp_stroll.py     the paper's DP-Stroll (Algo. 2), with the choices its pseudocode leaves open as parameters
+    top_dp.py        the paper's Algo. 3 for TOP
+  multi_sfc.py       several SFCs sharing switch capacity: independent lower bound, greedy, improvement,
+                     multi-start
+  learn/
+    env.py           batched environment that places VNFs one at a time (PyTorch)
+    model.py         the attention model of Kool et al. (ICLR 2019), adapted to switches
+    train.py         REINFORCE training
+experiments/         one script per result (R1–R7)
+models/              the trained policy used in R7
 results/             outputs of the scripts (Markdown reports, CSV, figures)
-data/                values read from the paper's Fig. 9, for comparison
+data/                values read from the paper's figures, for comparison
 tests/               unit tests, including the paper's worked examples and Theorem 4
 ```
 
@@ -53,9 +66,11 @@ python3 -m venv .venv
 ```
 
 The tests take about ten seconds. They cover the fat-tree's structure, the paper's Example 1
-(migration on a k = 2 fat-tree: 410 → 1004 → 416), Example 2 (optimal 2-stroll of Fig. 4(a) = 6),
-Example 3 (seven VNFs from h4 to h5 on a k = 4 fat-tree = 8 hops), Theorem 4 (TOM with μ = 0 equals
-TOP), and agreement between the search, the MILP, the decomposition, brute force and the checker.
+(migration on a k = 2 fat-tree: 410 → 1004 → 416), Example 2 (optimal 2-stroll of Fig. 4(a) = 6, and
+DP-Stroll's stroll s, D, C, t on the complete graph of Fig. 4(b)), Example 3 (seven VNFs from h4 to h5
+on a k = 4 fat-tree = 8 hops), Theorem 4 (TOM with μ = 0 equals TOP), agreement between the search,
+the MILP, the decomposition, best-first search, brute force and the checker, the joint MILP for several
+chains against enumeration, and that the heuristics never beat the exact optimum.
 
 ## Results
 
@@ -66,8 +81,24 @@ re-costed by the independent checker, and the reports list the command, code ver
 |---|---|---|---|
 | R1 | `.venv/bin/python -m experiments.r1_top1` | 1.5 min | [results/r1_top1.md](results/r1_top1.md) |
 | R2 | `.venv/bin/python -m experiments.r2_top_fig9` | 6 min | [results/r2_top.md](results/r2_top.md) |
+| R2b | `.venv/bin/python -m experiments.r2b_concentration` | 3 min | [results/r2b_concentration.md](results/r2b_concentration.md) |
+| R3 | `.venv/bin/python -m experiments.r3_tom --day` | 7 min | [results/r3_tom.md](results/r3_tom.md) |
+| R4 | `.venv/bin/python -m experiments.r4_dp_stroll` | 9 min | [results/r4_dp_stroll.md](results/r4_dp_stroll.md) |
+| R5 | `.venv/bin/python -m experiments.r5_algo3` | 14 min | [results/r5_algo3.md](results/r5_algo3.md) |
+| R6 | `.venv/bin/python -m experiments.r6_hardness` | 60 min | [results/r6_hardness.md](results/r6_hardness.md) |
+| R7 | `.venv/bin/python -m experiments.r7_learned` (add `--train` to retrain) | 70 min (+52 min training) | [results/r7_learned.md](results/r7_learned.md) |
+| R7b | `.venv/bin/python -m experiments.r7b_generalization` | 62 min | [results/r7b_generalization.md](results/r7b_generalization.md) |
 
-Most of the R2 time goes to MILP cross-checks; the exact solvers themselves take milliseconds.
+Most of the time goes to MILP runs (cross-checks, and exact optima on weighted links); the exact
+solvers for unweighted fat-trees take milliseconds. R6 saves its results after each of its three
+parts; `--report-only` rebuilds its report and figure from the saved results without recomputing.
+
+**Checking other implementations.** `python -m experiments.benchmark export` writes TOP-1 and TOP
+instances at the settings of Figs. 7, 9 and 10, with their exact optima, to `data/benchmark/` as plain
+CSV files (links, VM pairs, instances; node names as in the paper). `python -m experiments.benchmark
+compare FILE` re-costs placements computed by other code (columns `id`, `placement`, optionally
+`reported_cost`) with the independent checker and compares them with the exact optimum and with this
+repository's DP-Stroll and Algo. 3.
 
 **R1, TOP-1.** Exact optimum for every ordered pair of distinct hosts of k = 4, 6 and 8 fat-trees
 (16,256 pairs at k = 8) and for one pair of each type up to k = 16, n = 1..13. The optimum depends
@@ -82,6 +113,64 @@ the exact costs are (n + 5)/8, and the paper's plotted Optimal follows these rat
 (`results/r2_fig9.png`). The decomposition solves each instance in about a millisecond, and the MILP
 confirms every one of them.
 
+**R2b, concentrated traffic.** VNFs may be placed on any switch, edge switches included. When a share
+of the VM pairs has its source in one pod or one rack, the optimum for odd n stays Λ·(n + 5) as long as
+no pod carries more than half of the traffic, as the closed form proves. Beyond that, chains on the
+aggregation and edge switches of the busy pod are cheaper: 6.36 instead of 8 per unit of traffic at
+n = 3 when every source is in one pod.
+
+**R3, TOM.** On a k = 8 fat-tree with 1000 VM pairs, the chain starts at the exact TOP optimum and
+the exact TOM optimum (μ = 10⁴ and 10⁵) is computed after the traffic changes. Under the paper's
+diurnal model (Eq. 9) the traffic stays spread over the pods: migration saves 0% for odd n and under
+1% for even n, and at most 0.16% over a whole day re-optimized hour by hour. When a pod-level hot spot
+moves from one pod to another, migration saves 5.5–27%.
+
+**R4, DP-Stroll (Algo. 2).** Implemented as printed, with the node order and the tie-breaking rule,
+which the pseudocode leaves open, as parameters. With lowest-index tie-breaking it stops finding n
+distinct switches as n grows: on k = 8 it fails on some pairs from n = 5–7, depending on the node
+order, and on every pair from n = 9–11. With random tie-breaking it never fails and averages 3.6%
+above the optimum; a stricter rule that is not in the paper (a stored stroll may not revisit a node)
+never fails either and averages 2.7%. On weighted links the printed rule fails on up to 75% of the
+instances, the stricter rule on none. Under the paper's VM-pair mix, the variants that complete return
+1.00–1.05 times the optimum; the paper's Fig. 7 plots 1.15–1.32.
+
+**R5, Algo. 3.** With the paper's workload (Fig. 9 settings), Algo. 3 as printed is optimal or within
+0.23% for n ≤ 8 and 10–22% above the optimum at n = 9, 11, 12 and 13, where its inner DP-Stroll breaks
+down; with an exact inner stroll it stays within 0.23%. The printed loops try each pair of switches in
+one orientation only, which costs 12–25% at odd n under directional traffic (all sources in one pod,
+all destinations in another); trying both orientations removes this up to n = 9. With both
+orientations and R4's no-revisit rule in the inner DP-Stroll, which is not in the paper, Algo. 3 is
+optimal at every n from 3 to 13 under both workloads. On weighted links (Fig. 10 setting) Algo. 3 is
+within 0.6% of the optimum on average and 1.6% at most, and within 0.32% and 1.2% with both changes;
+the paper's Fig. 10 plots 6–12%.
+
+**R6, where exact solving gets hard.** For one SFC on unweighted links, the exact decomposition takes
+at most 6 ms up to k = 32 (1,280 switches), less than Algo. 3, which ends up to 22% above the optimum:
+a learned solver has nothing to add there. On weighted links the MILP needs up to 6 minutes at k = 16,
+but Algo. 3 stays within 0.7% of the optimum in about a second. With several SFCs sharing switch
+capacity (k = 8, one VNF per switch), the joint MILP proves the optimum within 15 s while at most half
+of the VNF slots are used. At 75–100% it proves nothing within 5 minutes, the best solutions found are
+up to 10% above the lower bound, and the fast heuristics end up to 6% above the best solution found.
+That regime is the candidate for a learned solver.
+
+**R7, a learned policy.** The attention model of Kool et al., trained with REINFORCE for 52 minutes on
+the M1's CPU on random instances of the shared-capacity setting, places every single chain optimally
+(100 of 100 instances of the paper's TOP). With several chains it comes within 0.1% of the best known
+solution at 75% utilization and within 0.4–1.7% at 100%, in 0.2–0.3 s. Multi-start (greedy with
+improvement from 20 chain orders), the strongest classical heuristic here, reaches similar quality in
+about a minute; greedy, its improvement step, the cheapest-next-step rule and the 5-minute MILP do
+worse. Two training choices mattered: plain REINFORCE collapsed onto one fixed placement pattern, and a
+learnable cost prior in the decoder, which makes the untrained policy behave like the
+cheapest-next-step rule, made training fast and stable.
+
+**R7b, the R7 policy on more instances, against time, and on weighted links.** On 20 fresh instances per
+size, the policy (best of 1024 samples, 1–2 s) is 0.00%, 0.04% and 0.65% above the best known solution
+at 8, 12 and 16 chains; multi-start with 20 chain orders reaches 0.00%, 0.06% and 0.06% in up to a
+minute. At the policy's time budget multi-start has usually not finished one order, and at 16 chains it
+needs a median 7× as long to match the policy. On weighted links, which the policy never saw in
+training, it is 3.8% above the optimum on single chains and 6.5–7.2% above the best known with several
+chains, worse than the cheapest-next-step rule (2.4–7.4%): the R7 policy does not transfer.
+
 ## Assumptions
 
 Where the paper leaves a detail open, the code makes the following choices:
@@ -93,3 +182,10 @@ Where the paper leaves a detail open, the code makes the following choices:
 - The diurnal model multiplies a flow's rate by 1 + τ_h (Eq. 9, as plotted in Fig. 8), with the
   east-coast day starting at 6 AM and the west-coast day at 9 AM.
 - Weighted fat-trees draw link delays uniformly with mean 1.5 and variance 0.5, i.e. U[0.275, 2.725].
+- DP-Stroll (Algo. 2) increases r up to n + 61 and then reports a failure; the pseudocode has no bound.
+  Its default node order is core, aggregation, edge (the switch ids), with u_1 = s and u_|V''| = t.
+- Several SFCs (R6): every chain serves its own VM pairs, drawn from the paper's workload, and a switch
+  hosts at most one VNF over all chains, extending the paper's one-VNF-per-switch assumption.
+- Algo. 3 builds its inner strolls on the switches only. The printed G'' also contains the hosts, but a
+  detour through a host never shortens a stroll. The inner stroll cost is scaled by Λ, since every flow
+  traverses the inner chain.

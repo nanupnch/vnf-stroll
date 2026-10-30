@@ -8,6 +8,8 @@ VNF of the chain, and y carries one unit of flow from layer j to layer j + 1:
 
 With x integral, y is forced to the transitions of the placement, so y can stay continuous.
 Objective: sum_v A(v) x[1, v] + B(v) x[n, v] + Lambda sum c(u, v) y[j, u, v] + node costs.
+
+``solve_multi_milp`` places several chains at once; candidate v then holds at most cap(v) VNFs in total.
 """
 
 from __future__ import annotations
@@ -18,7 +20,7 @@ import numpy as np
 from scipy.optimize import Bounds, LinearConstraint, milp
 from scipy.sparse import coo_matrix
 
-from ..instance import ChainInstance, Solution
+from ..instance import ChainInstance, MultiSolution, Solution
 
 
 class _Model:
@@ -139,3 +141,35 @@ def solve_milp(
         seconds=seconds,
         info=info,
     )
+
+
+def solve_multi_milp(
+    chains: list[ChainInstance],
+    capacity,
+    time_limit: float | None = None,
+    mip_rel_gap: float = 1e-9,
+    verbose: bool = False,
+) -> MultiSolution:
+    """Place all chains jointly; candidate v holds at most ``capacity[v]`` VNFs over all chains."""
+    start = time.perf_counter()
+    cand = chains[0].candidates
+    if any(not np.array_equal(ch.candidates, cand) for ch in chains):
+        raise ValueError("all chains must use the same candidates")
+    capacity = np.broadcast_to(np.asarray(capacity, dtype=float), (len(cand),))
+    model = _Model()
+    xs = [_add_chain(model, ch) for ch in chains]
+    first = model.add_rows(len(cand), -np.inf, capacity)
+    for x in xs:
+        n, m = x.shape
+        model.add_entries(first + np.tile(np.arange(m), n), x.ravel(), 1.0)
+    res, info = model.solve(time_limit, mip_rel_gap, verbose)
+    seconds = time.perf_counter() - start
+    bound = getattr(res, "mip_dual_bound", None)
+    if res.x is None:
+        return MultiSolution(np.inf, [], "milp", False, bound, seconds, info)
+    placements, total = [], 0.0
+    for ch, x in zip(chains, xs):
+        idx = _placement(res, x)
+        total += ch.cost(idx)
+        placements.append(tuple(int(v) for v in cand[idx]))
+    return MultiSolution(total, placements, "milp", res.status == 0, bound, seconds, info)
