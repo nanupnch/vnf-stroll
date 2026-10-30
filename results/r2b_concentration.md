@@ -62,10 +62,10 @@ Optimum per unit of traffic, mean (min–max) over the workloads, and the most c
 ## Run
 
 - command: `python -m experiments.r2b_concentration`
-- date (UTC): 2026-10-16 20:05
-- code version: 1063afe-dirty
+- date (UTC): 2026-10-30 20:16
+- code version: dcae8dd
 - python / numpy / scipy: 3.14.6 / 2.5.4 / 1.18.1
 - machine: Darwin arm64, Apple M1
 - fat-tree: k = 8, unweighted
 - workloads: 1000 VM pairs, 10 seeds per (level, q), shared across n; MILP re-solve on the first 2
-- wall time: 185 s
+- wall time: 181 s
