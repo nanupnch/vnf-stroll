@@ -10,9 +10,12 @@ Everything else (chains of 5 VNFs, 200 VM pairs each, 1/8/12/16 chains, one VNF 
 follows R7, except the learning rate (1e-4, as in Kool et al.; 3e-4 collapsed after about 2400 steps)
 and that the checkpoint with the lowest summed validation cost is kept.
 
-Status: not yet working. With four weighted training trees the policy fits those trees but not an unseen
-one (worse than cheapest-next-step on the test tree), and with several chains it trails cheapest-next-step
-even on its training trees; no result files are kept. Next to try: a fresh random weighted tree per batch.
+Status: deferred, not working. With four weighted training trees the policy fits those trees but not an
+unseen one (worse than cheapest-next-step on the test tree), and with several chains it trails
+cheapest-next-step even on its training trees; no result files are kept. Two questions come first: whether
+R7's network adds anything over its built-in cost prior (an ablation), and lower bounds for 12-16 chains,
+without which a transfer result can only be compared with the best known solution. Ideas still untried: a
+fresh random weighted tree per batch, and a graph encoder in place of the distance-biased attention.
 
 Evaluation:
 U. unweighted k = 8: R7b's part D instances (its classical results are reused), single chains against
