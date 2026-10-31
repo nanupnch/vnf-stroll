@@ -1,14 +1,19 @@
-"""Simulated annealing and tabu search for several chains sharing switch capacity.
+"""Simulated annealing, tabu search and pair re-solving for several chains sharing switch capacity.
 
-Both work on the same neighbourhood as ``multi_sfc.local_search``: move one VNF to a switch with
-capacity left, or swap the switches of two VNFs (of the same chain or of two chains). A chain has few
-VNFs, so a move is costed by re-costing the one or two chains it touches.
+Annealing and tabu work on the same neighbourhood as ``multi_sfc.local_search``: move one VNF to a
+switch with capacity left, or swap the switches of two VNFs (of the same chain or of two chains). A
+chain has few VNFs, so a move is costed by re-costing the one or two chains it touches.
+
+``pair_descent`` is a larger neighbourhood: take two chains out and place both again exactly, on the
+switches they used plus a few free ones, by enumerating every ordered placement of each chain.
 """
 
 from __future__ import annotations
 
 import math
 import time
+from functools import lru_cache
+from itertools import combinations, permutations
 
 import numpy as np
 
@@ -26,6 +31,7 @@ class _State:
         self.B = [ch.B.tolist() for ch in chains]
         self.lam = [float(ch.total_rate) for ch in chains]
         self.D = chains[0].D.tolist()
+        self.Dn = np.asarray(chains[0].D, dtype=float)
         self.place = [list(int(x) for x in ch.index_of(p)) for ch, p in zip(chains, placements)]
         self.load = [0] * self.m
         for p in self.place:
@@ -87,6 +93,104 @@ class _State:
     def solution(self, method: str, seconds: float, info: dict) -> MultiSolution:
         placements = [tuple(int(ch.candidates[x]) for x in p) for ch, p in zip(self.chains, self.place)]
         return MultiSolution(self.total, placements, method, False, seconds=seconds, info=info)
+
+
+@lru_cache(maxsize=None)
+def _permutations(N: int, n: int) -> np.ndarray:
+    return np.array(list(permutations(range(N), n)), dtype=np.int64).reshape(-1, n)
+
+
+def _best_per_subset(state: _State, i: int, U: np.ndarray):
+    """Chain i placed on n of the switches U, every way: for each set of n switches (a bit mask over
+    positions in U), the cost of its best order and that order (as switches)."""
+    P = _permutations(len(U), len(state.place[i]))
+    S = U[P]
+    A, B = np.asarray(state.A[i]), np.asarray(state.B[i])
+    cost = A[S[:, 0]] + B[S[:, -1]] + state.lam[i] * state.Dn[S[:, :-1], S[:, 1:]].sum(axis=1)
+    mask = (np.int64(1) << P).sum(axis=1)
+    order = np.lexsort((cost, mask))
+    keep = order[np.r_[True, mask[order][1:] != mask[order][:-1]]]
+    return mask[keep], cost[keep], S[keep]
+
+
+def _best_free(state: _State, pair, free: list[int], extra: int) -> list[int]:
+    """The ``extra`` free switches whose single move into one of the two chains costs least."""
+    if extra <= 0 or not free:
+        return []
+    F = np.asarray(free)
+    score = np.full(len(F), np.inf)
+    D = state.Dn
+    for i in pair:
+        p, lam = state.place[i], state.lam[i]
+        A, B = np.asarray(state.A[i]), np.asarray(state.B[i])
+        for a in range(len(p)):
+            new = np.zeros(len(F))
+            old = 0.0
+            if a == 0:
+                new += A[F]
+                old += state.A[i][p[0]]
+            else:
+                new += lam * D[p[a - 1], F]
+                old += lam * D[p[a - 1], p[a]]
+            if a == len(p) - 1:
+                new += B[F]
+                old += state.B[i][p[-1]]
+            else:
+                new += lam * D[F, p[a + 1]]
+                old += lam * D[p[a], p[a + 1]]
+            score = np.minimum(score, new - old)
+    return F[np.argsort(score, kind="stable")[:extra]].tolist()
+
+
+def pair_resolve(state: _State, i: int, j: int, extra: int = 2):
+    """The best joint placement of chains i and j on the switches they use plus the ``extra`` most
+    promising free switches, as a change for ``state.apply`` (None if it does not lower the cost)."""
+    for x in (i, j):
+        for v in state.place[x]:
+            state.load[v] -= 1
+    free = [v for v in range(state.m) if state.load[v] < state.cap[v] and v not in state.place[i] and v not in state.place[j]]
+    U = np.array(sorted(set(state.place[i]) | set(state.place[j]) | set(_best_free(state, (i, j), free, extra))))
+    shared = sum(1 << a for a, v in enumerate(U) if state.cap[v] - state.load[v] >= 2)
+    for x in (i, j):
+        for v in state.place[x]:
+            state.load[v] += 1
+    mi, ci, si = _best_per_subset(state, i, U)
+    mj, cj, sj = _best_per_subset(state, j, U)
+    total = ci[:, None] + cj[None, :]
+    total[(mi[:, None] & mj[None, :]) & ~np.int64(shared) != 0] = np.inf
+    a, b = np.unravel_index(int(np.argmin(total)), total.shape)
+    before = state.cost[i] + state.cost[j]
+    delta = float(total[a, b]) - before
+    if delta >= -1e-9 * max(1.0, abs(before)):  # the same placement re-costed differs by rounding
+        return None
+    return delta, (i, si[a].tolist(), float(ci[a])), (j, sj[b].tolist(), float(cj[b]))
+
+
+def pair_descent(chains: list[ChainInstance], capacity, start: MultiSolution, extra: int = 2,
+                 time_limit: float | None = None, seed: int = 0) -> MultiSolution:
+    """Re-solve pairs of chains (``pair_resolve``) in random order, keeping every improvement, until a
+    full pass over all pairs improves nothing or ``time_limit`` seconds have passed."""
+    t0 = time.perf_counter()
+    rng = np.random.default_rng(seed)
+    state = _State(chains, capacity, start.placements)
+    pairs = list(combinations(range(len(chains)), 2))
+    passes = tried = 0
+    out_of_time = False
+    improved = True
+    while improved and not out_of_time:
+        improved = False
+        passes += 1
+        for k in rng.permutation(len(pairs)):
+            change = pair_resolve(state, *pairs[k], extra=extra)
+            tried += 1
+            if change is not None:
+                state.apply(change)
+                improved = True
+            if time_limit is not None and time.perf_counter() - t0 > time_limit:
+                out_of_time = True
+                break
+    return state.solution("pair descent", start.seconds + time.perf_counter() - t0,
+                          {"passes": passes, "pairs_tried": tried, "out_of_time": out_of_time})
 
 
 def _random_move(state: _State, rng, free: list[int]):
