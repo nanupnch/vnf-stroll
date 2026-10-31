@@ -5,6 +5,11 @@ R2 shows that under the paper's workload the optimal chain starts and ends at co
 of the VM pairs has its source in one pod (or one rack); the rest follow the paper's workload. Each
 optimum comes from the exact decomposition, is re-costed by the independent checker and, for the
 first workloads, re-solved by the MILP. k = 8, unweighted, l = 1000.
+
+A second part uses measured locality instead of the paper's workload: the shares of traffic within a
+rack, within a pod, across pods and leaving the data center from Roy et al. (SIGCOMM 2015, Table 3),
+for all of Facebook and per cluster type, combined with the scope of the chain (the whole data center,
+one pod, or one rack). Results in r2b_locality.csv and a section of the same report.
 """
 
 from __future__ import annotations
@@ -23,9 +28,22 @@ from experiments.common import RESULTS, md_table, metadata, write_csv, write_rep
 from vnfstroll import Checker, FatTree, Flows, chain_instance, paper_rates, paper_workload
 from vnfstroll.exact import InnerTable, solve_milp, solve_top_decomposition, top_spread_cost
 from vnfstroll.fattree import LAYER_LETTERS
-from vnfstroll.workload import pod_shares
+from vnfstroll.workload import FACEBOOK_LOCALITY, PAPER_LOCALITY, locality_workload, pod_shares
 
 LEVELS = {"pod": "one pod (pod 0)", "rack": "one rack (edge switch e0.0)"}
+
+# Locality presets: the paper's workload and Roy et al.'s Table 3, external traffic left out.
+PRESETS = {
+    "paper (80% rack)": (PAPER_LOCALITY, "drop"),
+    "Facebook, all": (FACEBOOK_LOCALITY["all"], "drop"),
+    "Facebook, all, external as cross-pod": (FACEBOOK_LOCALITY["all"], "cross-pod"),
+    "Facebook, Hadoop": (FACEBOOK_LOCALITY["hadoop"], "drop"),
+    "Facebook, front end": (FACEBOOK_LOCALITY["frontend"], "drop"),
+    "Facebook, service": (FACEBOOK_LOCALITY["service"], "drop"),
+    "Facebook, database": (FACEBOOK_LOCALITY["database"], "drop"),
+}
+# (scope, share of flows with their source in that scope's pod 0 or rack e0.0)
+SCOPE_GRID = [("datacenter", 1.0)] + [("pod", q) for q in (0.25, 0.4, 0.45, 0.5, 0.6, 0.8, 1.0)] + [("rack", 1.0)]
 
 
 def rack_workload(ft: FatTree, num_flows: int, rng, same_rack: float = 0.8) -> Flows:
@@ -104,13 +122,135 @@ def main():
 
     write_csv(RESULTS / "r2b_concentration.csv", rows)
     plot(rows, args)
+    loc_rows = locality_part(args, ft, dist, table, checker)
+    write_csv(RESULTS / "r2b_locality.csv", loc_rows)
     meta = metadata(**{
         "fat-tree": "k = 8, unweighted",
         "workloads": f"{args.flows} VM pairs, {args.seeds} seeds per (level, q), shared across n; MILP re-solve on the first {args.milp_seeds}",
+        "locality part": f"{args.flows} VM pairs, {args.seeds} seeds per (preset, scope), shared across n; MILP re-solve on the first {args.milp_seeds}",
         "wall time": f"{time.perf_counter() - started:.0f} s",
     })
-    write_report(RESULTS / "r2b_concentration.md", "R2b: TOP when traffic is concentrated (k = 8, unweighted)", meta, report(rows, args))
-    print("wrote results/r2b_concentration.csv, .md and .png")
+    write_report(RESULTS / "r2b_concentration.md", "R2b: TOP when traffic is concentrated (k = 8, unweighted)", meta, report(rows, args) + "\n" + locality_report(loc_rows, args))
+    print("wrote results/r2b_concentration.csv, r2b_locality.csv, .md and .png")
+
+
+def locality_part(args, ft, dist, table, checker) -> list[dict]:
+    rows = []
+    for p_i, (preset, (loc, external)) in enumerate(PRESETS.items()):
+        for s_i, (scope, share) in enumerate(SCOPE_GRID):
+            for seed in range(args.seeds):
+                rng = np.random.default_rng([seed, p_i, s_i, 7])
+                flows = locality_workload(ft, args.flows, rng, loc, scope=scope, scope_share=share, external=external)
+                f_src, f_dst = pod_shares(ft, flows)
+                same_rack = float(np.average(ft.rack[flows.src] == ft.rack[flows.dst], weights=flows.rate))
+                for n in args.n:
+                    inst = chain_instance(ft, flows, n, dist)
+                    dec = solve_top_decomposition(ft, inst, table)
+                    if not np.isclose(checker.cost(flows, dec.placement), dec.cost, rtol=1e-9):
+                        raise AssertionError("checker disagrees")
+                    if seed < args.milp_seeds:
+                        sol = solve_milp(inst)
+                        if not sol.optimal or not np.isclose(sol.cost, dec.cost, rtol=1e-9):
+                            raise AssertionError(f"MILP disagrees at {preset} {scope} {share} n={n} seed={seed}")
+                    predicted = top_spread_cost(ft, flows, n)
+                    rows.append({
+                        "preset": preset,
+                        "scope": scope,
+                        "scope_share": share,
+                        "n": n,
+                        "seed": seed,
+                        "rack_share": round(same_rack, 4),
+                        "max_src_pod_share": round(float(f_src.max()), 4),
+                        "max_dst_pod_share": round(float(f_dst.max()), 4),
+                        "cost_per_unit_rate": round(dec.cost / flows.total_rate, 6),
+                        "n_plus_5": n + 5,
+                        "closed_form": "" if predicted is None else round(predicted, 6),
+                        "pattern": pattern(ft, dec.placement),
+                        "edge_switches_used": int(sum(ft.layer[v] == 2 for v in dec.placement)),
+                        "milp_checked": seed < args.milp_seeds,
+                    })
+            print(f"locality {preset}: done", flush=True)
+    return rows
+
+
+def locality_report(rows, args) -> str:
+    odd = [n for n in args.n if n % 2]
+
+    def scope_label(scope, share):
+        if scope == "datacenter":
+            return "data center"
+        return f"{scope}, {share:g}" if share < 1 else f"one {scope}"
+
+    def saving(sel, n):
+        """Mean saving of the optimum over a core-to-core chain, which costs exactly n + 5 per unit (odd n)."""
+        return np.mean([1 - r["cost_per_unit_rate"] / (n + 5) for r in sel])
+
+    dc = [r for r in rows if r["scope"] == "datacenter" and r["n"] % 2]
+    dc_max_share = max(max(r["max_src_pod_share"], r["max_dst_pod_share"]) for r in dc)
+    dc_all_core = all(abs(r["cost_per_unit_rate"] - r["n_plus_5"]) < 1e-9 for r in dc)
+
+    def first_departure(preset, n):
+        for scope, share in SCOPE_GRID:
+            if scope != "pod":
+                continue
+            sel = select(rows, preset=preset, scope=scope, scope_share=share, n=n)
+            if any(r["cost_per_unit_rate"] < n + 5 - 1e-9 for r in sel):
+                return share
+        return None
+
+    out = [
+        "## Measured locality and the scope of the chain",
+        "",
+        "Here the destination of each VM pair follows a locality preset: the paper's workload, or the shares",
+        "of traffic within a rack, within a cluster (taken as a pod), across clusters and leaving the data",
+        "center reported by Roy et al. (SIGCOMM 2015, Table 3) for all of Facebook and per cluster type.",
+        "Traffic leaving the data center has no endpoint in the fat-tree; it is left out, or, in one preset,",
+        "counted as cross-pod. Separately, the scope says which sources the chain serves: every host (data",
+        "center), a share of the flows with their source in pod 0 and the rest anywhere (pod, share), all",
+        "sources in pod 0 (one pod) or under edge switch e0.0 (one rack). The cache column of Table 3 sums",
+        "to 70% as printed and is not used.",
+        "",
+        "### Finding",
+        "",
+        f"- **Data-center scope:** with every preset the largest pod share is at most {dc_max_share:.2f}, and the"
+        + (" optimum is Λ·(n + 5) for every odd-n instance." if dc_all_core else " optimum departs from Λ·(n + 5) on some odd-n instances."),
+        "  Locality alone does not move the optimum; it changes where traffic goes, not which pod it comes from.",
+        "- **Pod scope:** the share of a chain's flows that start in one pod decides. For odd n the optimum first",
+        "  drops below Λ·(n + 5) at a pod-0 share of "
+        + "; ".join(f"{p} {first_departure(p, odd[0])}" for p in PRESETS) + f" (n = {odd[0]}).",
+        "- **One pod or one rack:** saving of the optimum over a core-to-core chain, in hops per unit of traffic",
+        f"  (mean over n = {', '.join(str(n) for n in odd)}) and as a share of the core-to-core cost at n = {odd[0]} and n = {odd[-1]}.",
+        "  The hops saved are the same at every odd n: they come from the two ends of the chain, so the",
+        "  percentage falls as the chain gets longer.",
+        "",
+    ]
+    body = []
+    for preset in PRESETS:
+        line = [preset, f"{np.mean([r['rack_share'] for r in select(rows, preset=preset, n=args.n[0])]):.2f}"]
+        for scope in ("pod", "rack"):
+            sel = {n: select(rows, preset=preset, scope=scope, scope_share=1.0, n=n) for n in odd}
+            hops = np.mean([n + 5 - r["cost_per_unit_rate"] for n in odd for r in sel[n]])
+            line.append(f"{hops:.2f} ({100 * saving(sel[odd[0]], odd[0]):.1f}% – {100 * saving(sel[odd[-1]], odd[-1]):.1f}%)")
+        body.append(line)
+    out.append(md_table(["preset", "rack share", "one pod", "one rack"], body))
+    out += ["", "### Optimum per unit of traffic", "",
+            "Mean over the workloads, with the largest pod share (source / destination) and the most common",
+            "placement (c = core, a = aggregation, e = edge, in VNF order).", ""]
+    for preset in PRESETS:
+        out += [f"#### {preset}", ""]
+        body = []
+        for scope, share in SCOPE_GRID:
+            sel0 = select(rows, preset=preset, scope=scope, scope_share=share, n=args.n[0])
+            line = [scope_label(scope, share),
+                    f"{np.mean([r['max_src_pod_share'] for r in sel0]):.2f} / {np.mean([r['max_dst_pod_share'] for r in sel0]):.2f}"]
+            for n in args.n:
+                sel = select(rows, preset=preset, scope=scope, scope_share=share, n=n)
+                common = Counter(r["pattern"] for r in sel).most_common(1)[0][0]
+                line.append(f"{np.mean([r['cost_per_unit_rate'] for r in sel]):.3f} {common}")
+            body.append(line)
+        out.append(md_table(["scope", "largest pod share", *[f"n = {n} (n + 5 = {n + 5})" for n in args.n]], body))
+        out.append("")
+    return "\n".join(out)
 
 
 def select(rows, **kw):
