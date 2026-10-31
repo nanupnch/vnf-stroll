@@ -17,7 +17,7 @@ def test_stored_optima_recheck():
     with INSTANCES.open() as fh:
         rows = list(csv.DictReader(fh))
     graphs = {}
-    for r in rows[::7]:
+    for r in rows:
         if r["topology"] not in graphs:
             ft = topology(r["topology"])
             on_disk = {(row["u"], row["v"]): float(row["weight"]) for row in csv.DictReader((BENCH / "topologies" / f"{r['topology']}.csv").open())}
@@ -31,3 +31,22 @@ def test_stored_optima_recheck():
         placement = [index[v] for v in r["optimal_placement"].split()]
         assert len(placement) == int(r["n"])
         assert np.isclose(chk.cost(flows, placement), float(r["optimum"]), rtol=1e-12)
+
+
+from experiments.benchmark import MANIFEST, data_files, export, read_manifest, sha256
+
+
+@pytest.mark.skipif(not (BENCH / MANIFEST).exists(), reason="benchmark not frozen yet")
+def test_release_matches_manifest():
+    manifest = read_manifest()
+    assert {f.as_posix() for f in data_files(BENCH)} == set(manifest)
+    for name, digest in manifest.items():
+        assert sha256(BENCH / name) == digest, f"{name} changed after the release was frozen"
+
+
+@pytest.mark.skipif(not (BENCH / MANIFEST).exists(), reason="benchmark not frozen yet")
+def test_export_refuses_frozen_release():
+    import argparse
+
+    with pytest.raises(SystemExit):
+        export(argparse.Namespace(out=str(BENCH), pairs_per_type=1, workloads=1, weighted=0))
