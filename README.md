@@ -41,16 +41,21 @@ vnfstroll/
                      ingress/egress pairs)
     closed_form.py   closed forms: TOP-1 lower bound, TOP with traffic spread over the pods
     brute_force.py   enumeration of all placements, for tests
+    chain_bnb.py     exact placement of one chain on any distances, with some switches unavailable and
+                     optional per-switch prices (vectorized branch and bound)
+    lagrangian.py    Lagrangian lower bound for several chains sharing switch capacity
   heuristics/
     dp_stroll.py     the paper's DP-Stroll (Algo. 2), with the choices its pseudocode leaves open as parameters
     top_dp.py        the paper's Algo. 3 for TOP
   multi_sfc.py       several SFCs sharing switch capacity: independent lower bound, greedy, improvement,
                      multi-start
+  metaheuristics.py  several SFCs: simulated annealing, tabu search, pair re-solve and pair descent, and
+                     large neighbourhood search over whole chains (chain LNS)
   learn/
     env.py           batched environment that places VNFs one at a time (PyTorch)
     model.py         the attention model of Kool et al. (ICLR 2019), adapted to switches
     train.py         REINFORCE training
-experiments/         one script per result (R1–R7)
+experiments/         one script per result (R1–R8)
 models/              the trained policy used in R7
 results/             outputs of the scripts (Markdown reports, CSV, figures)
 data/                values read from the paper's figures, for comparison
@@ -88,6 +93,7 @@ re-costed by the independent checker, and the reports list the command, code ver
 | R6 | `.venv/bin/python -m experiments.r6_hardness` | 60 min | [results/r6_hardness.md](results/r6_hardness.md) |
 | R7 | `.venv/bin/python -m experiments.r7_learned` (add `--train` to retrain) | 70 min (+52 min training) | [results/r7_learned.md](results/r7_learned.md) |
 | R7b | `.venv/bin/python -m experiments.r7b_generalization` | 62 min | [results/r7b_generalization.md](results/r7b_generalization.md) |
+| R8 | `.venv/bin/python -m experiments.r8_bounds`, then `--report-only --rebound F:64` | 2.5 h with its parts run in parallel (`--parts D --csv FILE`, then `--merge`), plus 95 min for the 64-chain re-bound | [results/r8_bounds.md](results/r8_bounds.md) |
 
 Most of the time goes to MILP runs (cross-checks, and exact optima on weighted links); the exact
 solvers for unweighted fat-trees take milliseconds. R6 saves its results after each of its three
@@ -156,10 +162,12 @@ That regime is the candidate for a learned solver.
 **R7, a learned policy.** The attention model of Kool et al., trained with REINFORCE for 52 minutes on
 the M1's CPU on random instances of the shared-capacity setting, places every single chain optimally
 (100 of 100 instances of the paper's TOP). With several chains it comes within 0.1% of the best known
-solution at 75% utilization and within 0.4–1.7% at 100%, in 0.2–0.3 s. Multi-start (greedy with
-improvement from 20 chain orders), the strongest classical heuristic here, reaches similar quality in
-about a minute; greedy, its improvement step, the cheapest-next-step rule and the 5-minute MILP do
-worse. Two training choices mattered: plain REINFORCE collapsed onto one fixed placement pattern, and a
+solution at 75% utilization in 0.2–0.3 s, and multi-start (greedy with improvement from 20 chain
+orders) reaches similar quality in about a minute; greedy, its improvement step, the cheapest-next-step
+rule and the 5-minute MILP do worse. At 100% the report gives 0.4–1.7% above the best known solution,
+but that reference was weak: R8's lower bound puts the policy 5.0–5.4% above the optimum on these
+16-chain instances, and multi-start 4.4–5.6%, while chain LNS finds solutions within 0.25% of the bound
+in a minute. Two training choices mattered: plain REINFORCE collapsed onto one fixed placement pattern, and a
 learnable cost prior in the decoder, which makes the untrained policy behave like the
 cheapest-next-step rule, made training fast and stable.
 
@@ -167,9 +175,22 @@ cheapest-next-step rule, made training fast and stable.
 size, the policy (best of 1024 samples, 1–2 s) is 0.00%, 0.04% and 0.65% above the best known solution
 at 8, 12 and 16 chains; multi-start with 20 chain orders reaches 0.00%, 0.06% and 0.06% in up to a
 minute. At the policy's time budget multi-start has usually not finished one order, and at 16 chains it
-needs a median 7× as long to match the policy. On weighted links, which the policy never saw in
+needs a median 7× as long to match the policy. R8 found solutions 4.5% cheaper than this best known
+solution on the 16-chain instances, so there the policy and multi-start are both about 5% above the
+optimum. On weighted links, which the policy never saw in
 training, it is 3.8% above the optimum on single chains and 6.5–7.2% above the best known with several
 chains, worse than the cheapest-next-step rule (2.4–7.4%): the R7 policy does not transfer.
+
+**R8, a lower bound and all methods at equal time.** A Lagrangian bound (capacity priced, each chain
+placed by a dynamic program, the chains that repeat a switch priced exactly in the last iterations)
+shows the optimum is known closely: on every instance some method ends within 0.22% of the bound on
+unweighted k = 8, 1.46% on weighted links and 1.53% on k = 16. Chain LNS, which removes a chain and its
+neighbours and re-places each exactly by branch and bound with ties broken at random, is the one
+method never far behind: at the full budget it ends 0.00–0.13% above the bound unweighted, 0.28–1.74%
+weighted and 0.00–1.68% on k = 16. When every switch is used, annealing followed by pair descent is
+best (0.04%, 1.54% and 1.25%); when switches are left free, re-placing whole chains is (multi-start and
+chain LNS reach 0.00%). How much of the remaining weighted gap is the bound's and how much the
+search's is open: a 30-minute joint MILP improved neither.
 
 ## Assumptions
 
