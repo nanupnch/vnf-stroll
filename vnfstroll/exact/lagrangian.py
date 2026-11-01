@@ -9,7 +9,8 @@ Each priced chain is solved by a dynamic program over (previous switch, current 
 switch from following itself or the switch before it. That allows some placements with a repeated
 switch, so it is a relaxation of the chain problem and L(mu) computed with it is still a lower bound.
 When its minimizer has distinct switches it is the exact chain optimum. The prices are improved by
-subgradient steps; the bound is the largest L(mu) seen.
+subgradient steps; the bound is the largest L(mu) seen. Optional final iterations price the chains
+whose minimizer repeats a switch exactly (``chain_bnb.place_chain``), which can only raise L(mu).
 """
 
 from __future__ import annotations
@@ -20,6 +21,7 @@ from dataclasses import dataclass, field
 import numpy as np
 
 from ..instance import ChainInstance
+from .chain_bnb import place_chain
 
 
 def priced_chain(inst: ChainInstance, price: np.ndarray) -> tuple[float, np.ndarray]:
@@ -70,13 +72,17 @@ class LagrangianResult:
 
 def lagrangian_bound(chains: list[ChainInstance], capacity, upper: float, iterations: int = 300,
                      theta: float = 1.0, patience: int = 20, time_limit: float | None = None,
-                     equality: bool | None = None) -> LagrangianResult:
+                     equality: bool | None = None, exact_iterations: int = 0) -> LagrangianResult:
     """Subgradient ascent on L(mu) with Polyak steps towards ``upper`` (a known solution's cost).
     theta is halved after ``patience`` iterations without improvement.
 
     When the chains need every slot (sum of n_l == sum of cap), every feasible placement fills every
     switch exactly, so the capacity constraints hold with equality and the prices may be negative
-    (``equality``, chosen automatically by default). This can only raise the bound."""
+    (``equality``, chosen automatically by default). This can only raise the bound.
+
+    After the main iterations (and outside ``time_limit``), ``exact_iterations`` more start from the
+    best prices with each chain priced exactly whenever the dynamic program's minimizer repeats a
+    switch; ``exact_chains`` then counts the chains priced exactly by either method."""
     start = time.perf_counter()
     m = chains[0].m
     cap = np.broadcast_to(np.asarray(capacity, dtype=float), (m,))
@@ -85,13 +91,28 @@ def lagrangian_bound(chains: list[ChainInstance], capacity, upper: float, iterat
     price = np.zeros(m)
     best, best_price, best_exact, since = -np.inf, price.copy(), 0, 0
     history = []
-    for it in range(iterations):
+    it = done = 0
+    polishing = False
+    while True:
+        if not polishing and (done >= iterations or (time_limit and time.perf_counter() - start > time_limit)):
+            if not exact_iterations:
+                break
+            polishing, done = True, 0
+            price, since, theta = best_price.copy(), 0, max(theta, 0.25)
+        if polishing and done >= exact_iterations:
+            break
+        it += 1
+        done += 1
         load = np.zeros(m)
         value, exact = -float(price @ cap), 0
         for ch in chains:
             v, p = priced_chain(ch, price)
+            if len(set(p.tolist())) == len(p):
+                exact += 1
+            elif polishing:
+                v, p = place_chain(ch, None, price=price)
+                exact += 1
             value += v
-            exact += len(set(p.tolist())) == len(p)
             np.add.at(load, p, 1.0)
         history.append(value)
         if value > best + 1e-9 * abs(best if np.isfinite(best) else 1.0):
@@ -104,9 +125,12 @@ def lagrangian_bound(chains: list[ChainInstance], capacity, upper: float, iterat
         if not equality:
             g[(price <= 0) & (g < 0)] = 0.0  # prices stay non-negative
         norm = float(g @ g)
-        if norm == 0 or theta < 1e-4 or (time_limit and time.perf_counter() - start > time_limit):
-            break
+        if norm == 0 or theta < 1e-4:
+            if polishing or not exact_iterations:
+                break
+            done = iterations  # go on to the exact iterations
+            continue
         price = price + theta * (upper - value) / norm * g
         if not equality:
             price = np.maximum(0.0, price)
-    return LagrangianResult(best, best_price, it + 1, time.perf_counter() - start, best_exact, history)
+    return LagrangianResult(best, best_price, it, time.perf_counter() - start, best_exact, history)

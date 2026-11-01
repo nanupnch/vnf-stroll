@@ -6,6 +6,11 @@ chain has few VNFs, so a move is costed by re-costing the one or two chains it t
 
 ``pair_descent`` is a larger neighbourhood: take two chains out and place both again exactly, on the
 switches they used plus a few free ones, by enumerating every ordered placement of each chain.
+
+``chain_lns`` takes out a few chains that lie close together and places them back one at a time, each
+exactly on every switch left free (``place_chain``), keeping the result when it is no worse; it runs
+pair descent whenever that stops helping. Moving whole chains to free switches is what single moves,
+swaps and pair re-solves on a few free switches cannot do.
 """
 
 from __future__ import annotations
@@ -17,7 +22,8 @@ from itertools import combinations, permutations
 
 import numpy as np
 
-from .instance import ChainInstance, MultiSolution
+from .exact.chain_bnb import place_chain
+from .instance import ChainInstance, MultiSolution, Solution
 
 
 class _State:
@@ -299,3 +305,159 @@ def tabu_search(chains: list[ChainInstance], capacity, start: MultiSolution, ite
             break
     state = _State(chains, capacity, [tuple(int(ch.candidates[x]) for x in p) for ch, p in zip(chains, best_place)])
     return state.solution("tabu search", start.seconds + time.perf_counter() - t0, {"iterations": it})
+
+
+def placement_solver(solver=None, large: int = 120, rng=None):
+    """A single-chain solver ``solve(inst, available) -> Solution`` for ``multi_sfc.greedy`` and
+    ``chain_lns``: ``place_chain``, or ``solver`` when it is given and more than ``large`` switches
+    are available. ``rng`` breaks ties at random (see ``place_chain``)."""
+
+    def solve(inst: ChainInstance, available) -> Solution:
+        available = np.ones(inst.m, dtype=bool) if available is None else np.asarray(available, dtype=bool)
+        if solver is not None and np.count_nonzero(available) > large:
+            return solver(inst, available)
+        t0 = time.perf_counter()
+        cost, idx = place_chain(inst, available, rng=rng)
+        return Solution(cost, tuple(int(inst.candidates[x]) for x in idx), "branch and bound", True,
+                        seconds=time.perf_counter() - t0)
+
+    return solve
+
+
+def chain_lns(chains: list[ChainInstance], capacity, start: MultiSolution, solver=None, large: int = 120,
+              max_remove: int = 3, wide: float = 0.1, blockers: bool = False, restart: int = 3, anneal_moves: int = 100_000, steps: int = 5000, stall: int | None = None, t_start: float | None = None,
+              time_limit: float | None = None, seed: int = 0, on_improve=None) -> MultiSolution:
+    """Large neighbourhood search over whole chains, with annealing acceptance. Each step takes out a
+    random chain and up to ``max_remove - 1`` others (on a fraction ``wide`` of the steps, up to all
+    chains): the closest ones, or with ``blockers`` first the chains on switches the removed ones would
+    use if every switch were free; and places them back in random order, each exactly on the switches with capacity left. A result costing more by d is kept with probability
+    exp(-d / t); t falls geometrically to ``t_start``/1000 over ``time_limit`` seconds (or over ``steps``
+    steps without a time limit). By default ``t_start`` is the mean cost increase of the uphill steps
+    among the first 2L (L chains), during which only steps that cost no more are kept. After ``stall``
+    steps (default 10 L) without a new best, pair descent runs from the best solution; after ``restart``
+    such runs in a row without a new best, the search starts again: alternately from the chains placed
+    one by one in a random order, and (if ``anneal_moves``) from ``simulated_annealing`` with that many
+    moves followed by pair descent from the best solution. The best solution found is kept. A chain is placed
+    by ``place_chain``, or by ``solver(inst, available)`` when more than ``large`` switches are available
+    and a solver is given (best-first search is faster there on unweighted graphs). Returns the best
+    solution seen; ``on_improve(cost)`` is called at each new best."""
+    t0 = time.perf_counter()
+    rng = np.random.default_rng(seed)
+    L, m = len(chains), chains[0].m
+    cap = np.broadcast_to(np.asarray(capacity, dtype=np.int64), (m,))
+    stall = 10 * L if stall is None else stall
+    place = [np.asarray(ch.index_of(p), dtype=np.int64) for ch, p in zip(chains, start.placements)]
+    cost = np.array([ch.cost(p) for ch, p in zip(chains, place)])
+    load = np.zeros(m, dtype=np.int64)
+    for p in place:
+        np.add.at(load, p, 1)
+    D = chains[0].D
+    best, best_place = float(cost.sum()), [p.copy() for p in place]
+    everywhere = cap > 0
+    ups: list[float] = []
+    done = since = pair_runs = accepted_up = idle = restarts = 0
+
+    def progress():
+        if time_limit is not None:
+            return (time.perf_counter() - t0) / time_limit if time_limit > 0 else 1.0
+        return done / steps
+
+    solve = placement_solver(solver, large, rng)
+
+    def place_one(i, free):
+        sol = solve(chains[i], free)
+        return sol.cost, chains[i].index_of(sol.placement)
+
+    wish = [place_one(i, everywhere)[1] for i in range(L)] if blockers else []  # each chain alone
+
+    def set_state(placements):
+        nonlocal place, cost, load
+        place = [p.copy() for p in placements]
+        cost = np.array([ch.cost(p) for ch, p in zip(chains, place)])
+        load = np.zeros(m, dtype=np.int64)
+        for p in place:
+            np.add.at(load, p, 1)
+
+    def note_best():
+        nonlocal best, best_place, since
+        total = float(cost.sum())
+        if total < best * (1 - 1e-12):
+            best, best_place, since = total, [p.copy() for p in place], 0
+            if on_improve is not None:
+                on_improve(best)
+
+    while L > 0 and progress() < 1:
+        done += 1
+        since += 1
+        i = int(rng.integers(L))
+        r = int(rng.integers(1, (L if rng.random() < wide else min(max_remove, L)) + 1))
+        out = [i]
+        k = 0
+        while blockers and len(out) < r and k < len(out):  # chains in the way of the removed ones
+            owner = [j for j in rng.permutation(L) if j not in out and np.isin(place[j], wish[out[k]]).any()]
+            out += owner[: r - len(out)]
+            k += 1
+        if len(out) < r:
+            near = np.array([D[np.ix_(place[i], place[j])].min() for j in range(L)])
+            near[out] = np.inf
+            out += list(np.lexsort((rng.random(L), near))[: r - len(out)])
+        out = np.array(out)
+        left = cap - load
+        for j in out:
+            np.add.at(left, place[j], 1)
+        new = {}
+        for j in rng.permutation(out):
+            c, p = place_one(int(j), left > 0)
+            new[int(j)] = (c, np.asarray(p, dtype=np.int64))
+            np.subtract.at(left, new[int(j)][1], 1)
+        before = float(cost[out].sum())
+        delta = sum(c for c, _ in new.values()) - before
+        if delta > 1e-9 * before and t_start is None:
+            ups.append(delta)
+            if done >= 2 * L:
+                t_start = float(np.mean(ups))
+        temp = None if t_start is None else t_start * 1000.0 ** (-progress())
+        if delta <= 1e-12 * before or (temp is not None and rng.random() < math.exp(-delta / temp)):
+            accepted_up += delta > 1e-12 * before
+            for j, (c, p) in new.items():
+                np.subtract.at(load, place[j], 1)
+                np.add.at(load, p, 1)
+                place[j], cost[j] = p, c
+            note_best()
+        if since >= stall and progress() < 1:
+            current = MultiSolution(best, [tuple(int(ch.candidates[x]) for x in p) for ch, p in zip(chains, best_place)],
+                                    "chain LNS", False)
+            remaining = None if time_limit is None else max(0.0, time_limit - (time.perf_counter() - t0))
+            sol = pair_descent(chains, capacity, current, time_limit=remaining, seed=done)
+            pair_runs += 1
+            since = 0
+            if sol.cost < best * (1 - 1e-12):
+                set_state([np.asarray(ch.index_of(p), dtype=np.int64) for ch, p in zip(chains, sol.placements)])
+                note_best()
+                idle = 0
+            else:
+                idle += 1
+            if restart and idle >= restart and progress() < 1:
+                if anneal_moves and restarts % 2 == 1:
+                    remaining = None if time_limit is None else max(0.0, time_limit - (time.perf_counter() - t0))
+                    base = MultiSolution(best, [tuple(int(ch.candidates[x]) for x in p) for ch, p in zip(chains, best_place)],
+                                         "chain LNS", False)
+                    sol = simulated_annealing(chains, capacity, base, moves=anneal_moves, seed=done, time_limit=remaining)
+                    remaining = None if time_limit is None else max(0.0, time_limit - (time.perf_counter() - t0))
+                    sol = pair_descent(chains, capacity, sol, time_limit=remaining, seed=done)
+                    fresh = [np.asarray(ch.index_of(p), dtype=np.int64) for ch, p in zip(chains, sol.placements)]
+                else:
+                    left = cap.copy()
+                    fresh = [None] * L
+                    for j in rng.permutation(L):
+                        c, p = place_one(int(j), left > 0)
+                        fresh[j] = np.asarray(p, dtype=np.int64)
+                        np.subtract.at(left, fresh[j], 1)
+                set_state(fresh)
+                note_best()
+                restarts += 1
+                idle = 0
+    placements = [tuple(int(ch.candidates[x]) for x in p) for ch, p in zip(chains, best_place)]
+    return MultiSolution(best, placements, "chain LNS", False, seconds=start.seconds + time.perf_counter() - t0,
+                         info={"steps": done, "pair_runs": pair_runs, "restarts": restarts, "accepted_uphill": accepted_up,
+                               "t_start": t_start})
