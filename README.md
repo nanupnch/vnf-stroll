@@ -58,7 +58,7 @@ vnfstroll/
 experiments/         one script per result (R1–R8)
 models/              the trained policy used in R7
 results/             outputs of the scripts (Markdown reports, CSV, figures)
-data/                values read from the paper's figures, for comparison
+data/                values read from the paper's Fig. 9, and the benchmark instances with their optima
 tests/               unit tests, including the paper's worked examples and Theorem 4
 ```
 
@@ -70,7 +70,7 @@ python3 -m venv .venv
 .venv/bin/python -m pytest
 ```
 
-The tests take about ten seconds. They cover the fat-tree's structure, the paper's Example 1
+The tests take about a minute. They cover the fat-tree's structure, the paper's Example 1
 (migration on a k = 2 fat-tree: 410 → 1004 → 416), Example 2 (optimal 2-stroll of Fig. 4(a) = 6, and
 DP-Stroll's stroll s, D, C, t on the complete graph of Fig. 4(b)), Example 3 (seven VNFs from h4 to h5
 on a k = 4 fat-tree = 8 hops), Theorem 4 (TOM with μ = 0 equals TOP), agreement between the search,
@@ -138,7 +138,7 @@ order, and on every pair from n = 9–11. With random tie-breaking it never fail
 above the optimum; a stricter rule that is not in the paper (a stored stroll may not revisit a node)
 never fails either and averages 2.7%. On weighted links the printed rule fails on up to 75% of the
 instances, the stricter rule on none. Under the paper's VM-pair mix, the variants that complete return
-1.00–1.05 times the optimum; the paper's Fig. 7 plots 1.15–1.32.
+1.00–1.05 times the optimum.
 
 **R5, Algo. 3.** With the paper's workload (Fig. 9 settings), Algo. 3 as printed is optimal or within
 0.23% for n ≤ 8 and 10–22% above the optimum at n = 9, 11, 12 and 13, where its inner DP-Stroll breaks
@@ -147,8 +147,7 @@ one orientation only, which costs 12–25% at odd n under directional traffic (a
 all destinations in another); trying both orientations removes this up to n = 9. With both
 orientations and R4's no-revisit rule in the inner DP-Stroll, which is not in the paper, Algo. 3 is
 optimal at every n from 3 to 13 under both workloads. On weighted links (Fig. 10 setting) Algo. 3 is
-within 0.6% of the optimum on average and 1.6% at most, and within 0.32% and 1.2% with both changes;
-the paper's Fig. 10 plots 6–12%.
+within 0.6% of the optimum on average and 1.6% at most, and within 0.32% and 1.2% with both changes.
 
 **R6, where exact solving gets hard.** For one SFC on unweighted links, the exact decomposition takes
 at most 6 ms up to k = 32 (1,280 switches), less than Algo. 3, which ends up to 22% above the optimum:
@@ -156,13 +155,14 @@ a learned solver has nothing to add there. On weighted links the MILP needs up t
 but Algo. 3 stays within 0.7% of the optimum in about a second. With several SFCs sharing switch
 capacity (k = 8, one VNF per switch), the joint MILP proves the optimum within 15 s while at most half
 of the VNF slots are used. At 75–100% it proves nothing within 5 minutes, the best solutions found are
-up to 10% above the lower bound, and the fast heuristics end up to 6% above the best solution found.
+up to 10% above the lower bound available then (R8's tighter bound and better searches narrow this gap
+to at most 1.5%), and the fast heuristics end up to 6% above the best solution found.
 That regime is the candidate for a learned solver.
 
 **R7, a learned policy.** The attention model of Kool et al., trained with REINFORCE for 52 minutes on
 the M1's CPU on random instances of the shared-capacity setting, places every single chain optimally
-(100 of 100 instances of the paper's TOP). With several chains it comes within 0.1% of the best known
-solution at 75% utilization in 0.2–0.3 s, and multi-start (greedy with improvement from 20 chain
+(100 of 100 instances of the paper's TOP), as does the cheapest-next-step rule. With several chains it
+comes within 0.1% of the best known solution at 75% utilization in 0.2–0.3 s, and multi-start (greedy with improvement from 20 chain
 orders) reaches similar quality in about a minute; greedy, its improvement step, the cheapest-next-step
 rule and the 5-minute MILP do worse. At 100% the report gives 0.4–1.7% above the best known solution,
 but that reference was weak: R8's lower bound puts the policy 5.0–5.4% above the optimum on these

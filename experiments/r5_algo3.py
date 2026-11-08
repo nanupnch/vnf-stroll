@@ -11,12 +11,11 @@ is re-costed by the independent checker.
 from __future__ import annotations
 
 import argparse
-import csv
 import time
 
 import numpy as np
 
-from experiments.common import DATA, RESULTS, md_table, metadata, write_csv, write_report
+from experiments.common import RESULTS, md_table, metadata, write_csv, write_report
 from vnfstroll import Checker, FatTree, chain_instance, paper_workload
 from vnfstroll.exact import InnerTable, solve_milp, solve_top_decomposition
 from vnfstroll.heuristics import top_dp
@@ -34,12 +33,6 @@ PARTS = {
     "directional": "Directional traffic: sources in pod 7, destinations in pod 0, unweighted links",
     "weighted": "The paper's workload on weighted links (the setting of Fig. 10)",
 }
-
-
-def paper_ratios():
-    with (DATA / "ipdps2022_dp_ratios.csv").open() as fh:
-        rows = list(csv.DictReader(line for line in fh if not line.startswith("#")))
-    return {(r["figure"], int(r["n"])): float(r["dp_over_optimal"]) for r in rows if r["panel"] == "b"}
 
 
 def main():
@@ -125,7 +118,6 @@ def summarize(values):
 
 
 def report(rows) -> str:
-    ratios = paper_ratios()
     out = [
         "Algo. 3 is implemented as printed (`vnfstroll/heuristics/top_dp.py`): for each pair of switches",
         "(s_i, s_j) with i < j it takes s_i as ingress and s_j as egress, joins them by the DP-Stroll",
@@ -148,10 +140,7 @@ def report(rows) -> str:
         if not sel:
             continue
         names = list(dict.fromkeys(r["variant"] for r in sel))
-        figure = {"paper workload": "9", "weighted": "10"}.get(part)
         header = ["n", *[f"{name}: gap %" for name in names], "Algo. 3 s (printed)", "exact s"]
-        if figure:
-            header.append(f"paper Fig. {figure}(b), DP ÷ Optimal")
         body = []
         for n in sorted({r["n"] for r in sel}):
             at = [r for r in sel if r["n"] == n]
@@ -160,9 +149,6 @@ def report(rows) -> str:
                 line.append(summarize([r["gap_pct"] for r in at if r["variant"] == name]))
             line.append(f"{np.mean([r['seconds'] for r in at if r['variant'] == names[0]]):.2f}")
             line.append(f"{np.mean([r['exact_seconds'] for r in at if r['variant'] == names[0]]):.3f}")
-            if figure:
-                ratio = ratios.get((figure, n))
-                line.append("–" if ratio is None else f"{ratio:.3f}")
             body.append(line)
         workloads = len({r["seed"] for r in sel})
         out += ["", f"## {title}", "", f"{workloads} workload{'' if workloads == 1 else 's'}.", "", md_table(header, body)]

@@ -9,13 +9,12 @@ the MILP (weighted); every returned placement is re-costed by the independent ch
 from __future__ import annotations
 
 import argparse
-import csv
 import itertools
 import time
 
 import numpy as np
 
-from experiments.common import DATA, RESULTS, md_table, metadata, write_csv, write_report
+from experiments.common import RESULTS, md_table, metadata, write_csv, write_report
 from vnfstroll import Checker, FatTree, Flows, chain_instance
 from vnfstroll.exact import solve_milp, top1_search
 from vnfstroll.fattree import PAIR_TYPES
@@ -141,12 +140,6 @@ def main():
     print("wrote results/r4_dp_stroll.*")
 
 
-def fig7_ratios():
-    with (DATA / "ipdps2022_dp_ratios.csv").open() as fh:
-        rows = list(csv.DictReader(line for line in fh if not line.startswith("#")))
-    return {int(r["n"]): float(r["dp_over_optimal"]) for r in rows if r["figure"] == "7"}
-
-
 def cell_failures(sel):
     if not sel:
         return "–"
@@ -202,11 +195,10 @@ def report(rows, ns, args, mix) -> str:
         "A variant that fails on some pairs is shown with its failure probability instead.",
         "",
     ]
-    paper = fig7_ratios()
     sel8 = [r for r in rows if r["setting"] == "unweighted, k = 8, sampled pairs"]
     body = []
-    for n in sorted(paper):
-        line = [n, f"{paper[n]:.3f}"]
+    for n in sorted({r["n"] for r in sel8 if r["n"] % 2}):
+        line = [n]
         for name in VARIANTS:
             sel = [r for r in sel8 if r["variant"] == name and r["n"] == n]
             fail = sum(mix[p] * np.mean([r["failed"] for r in sel if r["pair_type"] == p]) for p in PAIR_TYPES)
@@ -217,7 +209,7 @@ def report(rows, ns, args, mix) -> str:
             opt = sum(mix[p] * np.mean([r["optimum"] for r in sel if r["pair_type"] == p]) for p in PAIR_TYPES)
             line.append(f"{dp / opt:.3f}")
         body.append(line)
-    out.append(md_table(["n", "paper, DP-Stroll ÷ Optimal", *(SHORT[v] for v in VARIANTS)], body))
+    out.append(md_table(["n", *(SHORT[v] for v in VARIANTS)], body))
     return "\n".join(out)
 
 
