@@ -84,23 +84,23 @@ Mean cost returned by Algo. 2, c(s, t, r), over the mean optimum, with pair type
 paper's workload (same rack 0.805, same pod 0.019, cross pod 0.176).
 A variant that fails on some pairs is shown with its failure probability instead.
 
-| n | paper, DP-Stroll ÷ Optimal | printed, first tie, c-a-e | printed, first tie, e-a-c | printed, random tie | no-revisit (not in paper) |
-|---|---|---|---|---|---|
-| 1 | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 |
-| 3 | 1.317 | 1.000 | 1.000 | 1.000 | 1.000 |
-| 5 | 1.284 | 1.002 | fails 13% | 1.000 | 1.002 |
-| 7 | 1.245 | fails 56% | fails 20% | 1.017 | 1.003 |
-| 9 | 1.190 | fails 100% | fails 85% | 1.029 | 1.003 |
-| 11 | 1.149 | fails 100% | fails 100% | 1.031 | 1.003 |
-| 13 | 1.145 | fails 100% | fails 100% | 1.049 | 1.003 |
+| n | printed, first tie, c-a-e | printed, first tie, e-a-c | printed, random tie | no-revisit (not in paper) |
+|---|---|---|---|---|
+| 1 | 1.000 | 1.000 | 1.000 | 1.000 |
+| 3 | 1.000 | 1.000 | 1.000 | 1.000 |
+| 5 | 1.002 | fails 13% | 1.000 | 1.002 |
+| 7 | fails 56% | fails 20% | 1.017 | 1.003 |
+| 9 | fails 100% | fails 85% | 1.029 | 1.003 |
+| 11 | fails 100% | fails 100% | 1.031 | 1.003 |
+| 13 | fails 100% | fails 100% | 1.049 | 1.003 |
 
 ## Run
 
 - command: `python -m experiments.r4_dp_stroll`
-- date (UTC): 2026-10-30 18:02
-- code version: 6304f22
+- date (UTC): 2026-11-08 18:21
+- code version: 22798b3
 - python / numpy / scipy: 3.14.6 / 2.5.4 / 1.18.1
 - machine: Darwin arm64, Apple M1
 - pairs: k = 4: all 240; k = 8: 50 per type; weighted: 4 per type
-- wall time: 557 s
-- weighted MILP time: 0.3–88.7 s per instance
+- wall time: 544 s
+- weighted MILP time: 0.2–87.4 s per instance
