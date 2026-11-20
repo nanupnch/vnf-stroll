@@ -211,7 +211,8 @@ def report(rows) -> str:
     out = [
         "The model is R7's, unchanged: trained on unweighted k = 8 instances with 1, 8, 12 and 16 chains of",
         "5 VNFs, one VNF per switch. Gaps are % above the best solution any method found for the instance,",
-        "mean (max).",
+        "mean (max). At 16 chains that reference is weak: R8 finds solutions about 4.5% cheaper on these",
+        "instances, so the gaps at 16 chains understate the distance to the optimum by that much.",
         "",
         "## Finding",
         "",
