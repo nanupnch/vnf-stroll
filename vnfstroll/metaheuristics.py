@@ -5,7 +5,8 @@ switch with capacity left, or swap the switches of two VNFs (of the same chain o
 chain has few VNFs, so a move is costed by re-costing the one or two chains it touches.
 
 ``pair_descent`` is a larger neighbourhood: take two chains out and place both again exactly, on the
-switches they used plus a few free ones, by enumerating every ordered placement of each chain.
+switches they used plus a few free ones, by a dynamic program over (set of switches, last switch) for
+each chain. It handles two chains of up to 18 VNFs in total.
 
 ``chain_lns`` takes out a few chains that lie close together and places them back one at a time, each
 exactly on every switch left free (``place_chain``), keeping the result when it is no worse; it runs
@@ -18,12 +19,13 @@ from __future__ import annotations
 import math
 import time
 from functools import lru_cache
-from itertools import combinations, permutations
+from itertools import combinations
 
 import numpy as np
 
 from .exact.chain_bnb import place_chain
 from .instance import ChainInstance, MultiSolution, Solution
+from .multi_sfc import better, place_keeping_room
 
 
 class _State:
@@ -38,6 +40,8 @@ class _State:
         self.lam = [float(ch.total_rate) for ch in chains]
         self.D = chains[0].D.tolist()
         self.Dn = np.asarray(chains[0].D, dtype=float)
+        if len(placements) != len(chains) or any(len(p) != ch.n for ch, p in zip(chains, placements)):
+            raise ValueError("the start must place every VNF of every chain (an infeasible start has no placements)")
         self.place = [list(int(x) for x in ch.index_of(p)) for ch, p in zip(chains, placements)]
         self.load = [0] * self.m
         for p in self.place:
@@ -101,22 +105,75 @@ class _State:
         return MultiSolution(self.total, placements, method, False, seconds=seconds, info=info)
 
 
+PAIR_SWITCHES = 18  # most switches a pair re-solve looks at (2^18 sets per chain)
+
+
 @lru_cache(maxsize=None)
-def _permutations(N: int, n: int) -> np.ndarray:
-    return np.array(list(permutations(range(N), n)), dtype=np.int64).reshape(-1, n)
+def _sets_by_size(u: int) -> tuple:
+    """The subsets of u switches as bit masks, grouped by size."""
+    masks = np.arange(1 << u, dtype=np.int64)
+    size = np.zeros(1 << u, dtype=np.int64)
+    for b in range(u):
+        size += (masks >> b) & 1
+    return tuple(masks[size == c] for c in range(u + 1))
 
 
 def _best_per_subset(state: _State, i: int, U: np.ndarray):
     """Chain i placed on n of the switches U, every way: for each set of n switches (a bit mask over
-    positions in U), the cost of its best order and that order (as switches)."""
-    P = _permutations(len(U), len(state.place[i]))
-    S = U[P]
-    A, B = np.asarray(state.A[i]), np.asarray(state.B[i])
-    cost = A[S[:, 0]] + B[S[:, -1]] + state.lam[i] * state.Dn[S[:, :-1], S[:, 1:]].sum(axis=1)
-    mask = (np.int64(1) << P).sum(axis=1)
-    order = np.lexsort((cost, mask))
-    keep = order[np.r_[True, mask[order][1:] != mask[order][:-1]]]
-    return mask[keep], cost[keep], S[keep]
+    positions in U), the cost of its best order. A dynamic program over (set, last switch), so the
+    work grows as 2^|U| and not as the number of ordered placements. Returns (masks, costs, last
+    switch of the best order, parents) for ``_order``."""
+    u, n = len(U), len(state.place[i])
+    A, B = np.asarray(state.A[i])[U], np.asarray(state.B[i])[U]
+    W = state.lam[i] * state.Dn[np.ix_(U, U)]
+    sets = _sets_by_size(u)
+    bit = np.int64(1) << np.arange(u, dtype=np.int64)
+    dp = np.full((1 << u, u), np.inf)
+    parent = np.full((1 << u, u), -1, dtype=np.int8)
+    dp[bit, np.arange(u)] = A
+    for c in range(1, n):
+        M = sets[c]
+        cur = dp[M]
+        for w in range(u):
+            rows = np.flatnonzero((M >> w) & 1 == 0)
+            if len(rows) == 0:
+                continue
+            cand = cur[rows] + W[:, w][None, :]
+            arg = cand.argmin(axis=1)
+            target = M[rows] | bit[w]
+            dp[target, w] = cand[np.arange(len(rows)), arg]
+            parent[target, w] = arg
+    M = sets[n]
+    end = dp[M] + B[None, :]
+    last = end.argmin(axis=1)
+    return M, end[np.arange(len(M)), last], last, parent
+
+
+def _order(mask: int, last: int, parent: np.ndarray, U: np.ndarray) -> list[int]:
+    """The best order of the switches in ``mask`` that ends at position ``last``, as switches."""
+    out = []
+    while last >= 0:
+        out.append(int(U[last]))
+        before = int(parent[mask, last])
+        mask ^= 1 << last
+        last = before
+    return out[::-1]
+
+
+def _cheapest_within(u: int, masks: np.ndarray, costs: np.ndarray):
+    """For every set S of the u switches, the cheapest of the given sets contained in S and which set
+    it is: a minimum over subsets, one switch at a time."""
+    best = np.full(1 << u, np.inf)
+    which = np.arange(1 << u, dtype=np.int64)
+    best[masks] = costs
+    every = np.arange(1 << u, dtype=np.int64)
+    for b in range(u):
+        has = every[(every >> b) & 1 == 1]
+        without = has ^ (np.int64(1) << b)
+        lower = best[without] < best[has]
+        best[has] = np.where(lower, best[without], best[has])
+        which[has] = np.where(lower, which[without], which[has])
+    return best, which
 
 
 def _best_free(state: _State, pair, free: list[int], extra: int) -> list[int]:
@@ -150,26 +207,43 @@ def _best_free(state: _State, pair, free: list[int], extra: int) -> list[int]:
 
 def pair_resolve(state: _State, i: int, j: int, extra: int = 2):
     """The best joint placement of chains i and j on the switches they use plus the ``extra`` most
-    promising free switches, as a change for ``state.apply`` (None if it does not lower the cost)."""
+    promising free switches, as a change for ``state.apply`` (None if it does not lower the cost).
+    Exact on those switches. At most ``PAIR_SWITCHES`` switches are looked at: free switches are
+    dropped first, and two chains with more VNFs than that in total are left alone (None)."""
+    ni, nj = len(state.place[i]), len(state.place[j])
     for x in (i, j):
         for v in state.place[x]:
             state.load[v] -= 1
-    free = [v for v in range(state.m) if state.load[v] < state.cap[v] and v not in state.place[i] and v not in state.place[j]]
-    U = np.array(sorted(set(state.place[i]) | set(state.place[j]) | set(_best_free(state, (i, j), free, extra))))
+    own = set(state.place[i]) | set(state.place[j])
+    extra = min(extra, PAIR_SWITCHES - len(own))
+    free = [v for v in range(state.m) if state.load[v] < state.cap[v] and v not in own]
+    U = np.array(sorted(own | set(_best_free(state, (i, j), free, extra))))
     shared = sum(1 << a for a, v in enumerate(U) if state.cap[v] - state.load[v] >= 2)
     for x in (i, j):
         for v in state.place[x]:
             state.load[v] += 1
-    mi, ci, si = _best_per_subset(state, i, U)
-    mj, cj, sj = _best_per_subset(state, j, U)
-    total = ci[:, None] + cj[None, :]
-    total[(mi[:, None] & mj[None, :]) & ~np.int64(shared) != 0] = np.inf
-    a, b = np.unravel_index(int(np.argmin(total)), total.shape)
+    u = len(U)
+    if u > PAIR_SWITCHES or u < max(ni, nj):
+        return None
+    mi, ci, li, pi = _best_per_subset(state, i, U)
+    mj, cj, lj, pj = _best_per_subset(state, j, U)
+    # chain j takes its best set among the switches chain i leaves, plus those with room for both
+    best_j, which_j = _cheapest_within(u, mj, cj)
+    rest = (((1 << u) - 1) ^ mi) | (mi & shared)
+    total = ci + best_j[rest]
+    a = int(np.argmin(total))
+    if not np.isfinite(total[a]):
+        return None
+    set_j = int(which_j[rest[a]])
+    b = int(np.searchsorted(mj, set_j))
+    order_i = _order(int(mi[a]), int(li[a]), pi, U)
+    order_j = _order(set_j, int(lj[b]), pj, U)
+    new_i, new_j = state.chain_cost(i, order_i), state.chain_cost(j, order_j)
     before = state.cost[i] + state.cost[j]
-    delta = float(total[a, b]) - before
+    delta = new_i + new_j - before
     if delta >= -1e-9 * max(1.0, abs(before)):  # the same placement re-costed differs by rounding
         return None
-    return delta, (i, si[a].tolist(), float(ci[a])), (j, sj[b].tolist(), float(cj[b]))
+    return delta, (i, order_i, new_i), (j, order_j, new_j)
 
 
 def pair_descent(chains: list[ChainInstance], capacity, start: MultiSolution, extra: int = 2,
@@ -245,7 +319,7 @@ def simulated_annealing(chains: list[ChainInstance], capacity, start: MultiSolut
             accepted += 1
             if is_move:
                 free = free_switches()
-            if current < best_cost - 1e-9:
+            if better(current, best_cost):
                 best_cost, best_place = current, [p[:] for p in state.place]
         if time_limit is not None and done % 1000 == 0 and time.perf_counter() - t0 > time_limit:
             break
@@ -280,7 +354,7 @@ def tabu_search(chains: list[ChainInstance], capacity, start: MultiSolution, ite
                     continue
                 d = change[0]
                 tabu = tabu_until.get((x, v), 0) >= it
-                if (not tabu or current + d < best_cost - 1e-9) and d < best_delta - 1e-12:
+                if (not tabu or better(current + d, best_cost)) and d < best_delta - 1e-12:
                     best_move, best_delta = (change, [(x, u)]), d
             for y in range(x + 1, S):
                 change = state.swap_delta(x, y)
@@ -290,7 +364,7 @@ def tabu_search(chains: list[ChainInstance], capacity, start: MultiSolution, ite
                 j, b = state.slots[y]
                 v = state.place[j][b]
                 tabu = tabu_until.get((x, v), 0) >= it or tabu_until.get((y, u), 0) >= it
-                if (not tabu or current + d < best_cost - 1e-9) and (d < best_delta - 1e-12 or (
+                if (not tabu or better(current + d, best_cost)) and (d < best_delta - 1e-12 or (
                         abs(d - best_delta) <= 1e-12 and rng.random() < 0.5)):
                     best_move, best_delta = (change, [(x, u), (y, v)]), d
         if best_move is None:
@@ -299,7 +373,7 @@ def tabu_search(chains: list[ChainInstance], capacity, start: MultiSolution, ite
         state.apply(change)
         for slot, switch in left:
             tabu_until[(slot, switch)] = it + tenure + int(rng.integers(0, 5))
-        if state.total < best_cost - 1e-9:
+        if better(state.total, best_cost):
             best_cost, best_place = state.total, [p[:] for p in state.place]
         if time_limit is not None and time.perf_counter() - t0 > time_limit:
             break
@@ -326,7 +400,7 @@ def placement_solver(solver=None, large: int = 120, rng=None):
 
 def chain_lns(chains: list[ChainInstance], capacity, start: MultiSolution, solver=None, large: int = 120,
               max_remove: int = 3, wide: float = 0.1, blockers: bool = False, restart: int = 3, anneal_moves: int = 100_000, steps: int = 5000, stall: int | None = None, t_start: float | None = None,
-              time_limit: float | None = None, seed: int = 0, on_improve=None) -> MultiSolution:
+              time_limit: float | None = None, seed: int = 0, on_improve=None, columns=None) -> MultiSolution:
     """Large neighbourhood search over whole chains, with annealing acceptance. Each step takes out a
     random chain and up to ``max_remove - 1`` others (on a fraction ``wide`` of the steps, up to all
     chains): the closest ones, or with ``blockers`` first the chains on switches the removed ones would
@@ -340,12 +414,16 @@ def chain_lns(chains: list[ChainInstance], capacity, start: MultiSolution, solve
     moves followed by pair descent from the best solution. The best solution found is kept. A chain is placed
     by ``place_chain``, or by ``solver(inst, available)`` when more than ``large`` switches are available
     and a solver is given (best-first search is faster there on unweighted graphs). Returns the best
-    solution seen; ``on_improve(cost)`` is called at each new best."""
+    solution seen; ``on_improve(cost)`` is called at each new best. ``columns``, a list of one set per
+    chain, collects every placement the search computes (candidate indices), for the restricted master
+    of ``vnfstroll.exact.colgen``."""
     t0 = time.perf_counter()
     rng = np.random.default_rng(seed)
     L, m = len(chains), chains[0].m
     cap = np.broadcast_to(np.asarray(capacity, dtype=np.int64), (m,))
     stall = 10 * L if stall is None else stall
+    if len(start.placements) != L or any(len(p) != ch.n for ch, p in zip(chains, start.placements)):
+        raise ValueError("chain_lns needs a start that places every VNF of every chain")
     place = [np.asarray(ch.index_of(p), dtype=np.int64) for ch, p in zip(chains, start.placements)]
     cost = np.array([ch.cost(p) for ch, p in zip(chains, place)])
     load = np.zeros(m, dtype=np.int64)
@@ -353,7 +431,6 @@ def chain_lns(chains: list[ChainInstance], capacity, start: MultiSolution, solve
         np.add.at(load, p, 1)
     D = chains[0].D
     best, best_place = float(cost.sum()), [p.copy() for p in place]
-    everywhere = cap > 0
     ups: list[float] = []
     done = since = pair_runs = accepted_up = idle = restarts = 0
 
@@ -364,11 +441,12 @@ def chain_lns(chains: list[ChainInstance], capacity, start: MultiSolution, solve
 
     solve = placement_solver(solver, large, rng)
 
-    def place_one(i, free):
-        sol = solve(chains[i], free)
+    def place_one(i, left, later=()):
+        # ``left``: free slots per switch; ``later``: chains still to be placed after this one
+        sol = place_keeping_room(chains[i], left, [chains[j].n for j in later], solve)
         return sol.cost, chains[i].index_of(sol.placement)
 
-    wish = [place_one(i, everywhere)[1] for i in range(L)] if blockers else []  # each chain alone
+    wish = [place_one(i, cap)[1] for i in range(L)] if blockers else []  # each chain alone
 
     def set_state(placements):
         nonlocal place, cost, load
@@ -406,10 +484,13 @@ def chain_lns(chains: list[ChainInstance], capacity, start: MultiSolution, solve
         for j in out:
             np.add.at(left, place[j], 1)
         new = {}
-        for j in rng.permutation(out):
-            c, p = place_one(int(j), left > 0)
-            new[int(j)] = (c, np.asarray(p, dtype=np.int64))
-            np.subtract.at(left, new[int(j)][1], 1)
+        turn = [int(j) for j in rng.permutation(out)]
+        for pos, j in enumerate(turn):
+            c, p = place_one(j, left, turn[pos + 1:])
+            new[j] = (c, np.asarray(p, dtype=np.int64))
+            np.subtract.at(left, new[j][1], 1)
+            if columns is not None:
+                columns[j].add(tuple(int(x) for x in p))
         before = float(cost[out].sum())
         delta = sum(c for c, _ in new.values()) - before
         if delta > 1e-9 * before and t_start is None:
@@ -449,8 +530,9 @@ def chain_lns(chains: list[ChainInstance], capacity, start: MultiSolution, solve
                 else:
                     left = cap.copy()
                     fresh = [None] * L
-                    for j in rng.permutation(L):
-                        c, p = place_one(int(j), left > 0)
+                    turn = [int(j) for j in rng.permutation(L)]
+                    for pos, j in enumerate(turn):
+                        c, p = place_one(j, left, turn[pos + 1:])
                         fresh[j] = np.asarray(p, dtype=np.int64)
                         np.subtract.at(left, fresh[j], 1)
                 set_state(fresh)

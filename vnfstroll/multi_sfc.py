@@ -55,6 +55,59 @@ def loads(chains: list[ChainInstance], placements, m: int | None = None) -> np.n
     return count
 
 
+def better(new: float, old: float) -> bool:
+    """``new`` is lower than ``old`` by more than rounding. Costs are sums of rate x distance and reach
+    1e7 to 1e9, where an absolute tolerance is below the resolution of floating point."""
+    return new < old - 1e-12 * max(1.0, abs(old))
+
+
+def can_place(left, lengths) -> bool:
+    """Whether chains needing ``lengths`` distinct switches each fit on switches with ``left`` free
+    slots. A switch serves a chain at most once, so r chains can draw at most min(left, r) slots from
+    it: the chains fit if and only if, for every r, the r longest need no more than
+    sum_v min(left_v, r) slots (the Gale-Ryser condition for a 0-1 matrix with given row sums and
+    bounded column sums). With one slot per switch this is just: enough free switches."""
+    left = np.asarray(left, dtype=np.int64)
+    need = np.sort(np.asarray(lengths, dtype=np.int64))[::-1]
+    if len(need) == 0:
+        return True
+    left = left[left > 0]
+    demand = np.cumsum(need)
+    for r in range(1, len(need) + 1):
+        if np.minimum(left, r).sum() < demand[r - 1]:
+            return False
+    return True
+
+
+def place_keeping_room(inst: ChainInstance, left, later, solve) -> Solution:
+    """Place one chain exactly on the switches with free slots (``solve(inst, available)``) so that
+    chains needing ``later`` distinct switches each still fit afterwards. With more than one slot per
+    switch the cheapest placement can strand the last slots on too few switches; it is then solved
+    again on the switches with the most free slots, and as a last resort on exactly the ``inst.n``
+    switches with the most free slots, which always keeps the rest feasible (an exchange argument:
+    a chain on a switch with fewer free slots can swap to one with more)."""
+    left = np.asarray(left, dtype=np.int64)
+    later = list(later)
+
+    def keeps_room(sol: Solution) -> bool:
+        after = left.copy()
+        np.subtract.at(after, inst.index_of(sol.placement), 1)
+        return can_place(after, later)
+
+    sol = solve(inst, left > 0)
+    if not later or keeps_room(sol):
+        return sol
+    for level in sorted(set(left[left > 1].tolist())):
+        mask = left >= level
+        if mask.sum() >= inst.n:
+            sol = solve(inst, mask)
+            if keeps_room(sol):
+                return sol
+    mask = np.zeros(len(left), dtype=bool)
+    mask[np.argsort(-left, kind="stable")[: inst.n]] = True
+    return solve(inst, mask)
+
+
 def independent(chains: list[ChainInstance], solver) -> MultiSolution:
     """Every chain at its own optimum, ignoring capacity. Its cost is a lower bound on the joint optimum."""
     start = time.perf_counter()
@@ -92,11 +145,11 @@ def improve(chains: list[ChainInstance], start: MultiSolution, capacity, solver,
                 break
             others = loads([c for j, c in enumerate(chains) if j != i], [p for j, p in enumerate(placements) if j != i], m)
             sol = solver(chains[i], cap - others > 0)
-            if sol.cost < cost[i] - 1e-9:
+            if better(sol.cost, cost[i]):
                 placements[i], cost[i] = sol.placement, sol.cost
                 changed = True
         candidate = MultiSolution(float(sum(cost)), placements, "improved", False)
-        if candidate.cost >= best.cost - 1e-9 and not changed:
+        if not better(candidate.cost, best.cost) and not changed:
             best = candidate if candidate.cost < best.cost else best
             break
         best = candidate
@@ -128,7 +181,7 @@ def local_search(chains: list[ChainInstance], start: MultiSolution, capacity, ma
                 trial = p.copy()
                 trial[a] = v
                 new = ch.cost(trial)
-                if new < cost[i] - 1e-9:
+                if better(new, cost[i]):
                     left[p[a]] += 1
                     left[v] -= 1
                     place[i], cost[i] = trial, new
@@ -146,7 +199,7 @@ def local_search(chains: list[ChainInstance], start: MultiSolution, capacity, ma
                     trial = place[i].copy()
                     trial[a], trial[b] = v, u
                     new = chains[i].cost(trial)
-                    if new < cost[i] - 1e-9:
+                    if better(new, cost[i]):
                         place[i], cost[i] = trial, new
                         improved = True
                         moves += 1
@@ -156,7 +209,7 @@ def local_search(chains: list[ChainInstance], start: MultiSolution, capacity, ma
                 ti, tj = place[i].copy(), place[j].copy()
                 ti[a], tj[b] = v, u
                 ni, nj = chains[i].cost(ti), chains[j].cost(tj)
-                if ni + nj < cost[i] + cost[j] - 1e-9:
+                if better(ni + nj, cost[i] + cost[j]):
                     place[i], place[j], cost[i], cost[j] = ti, tj, ni, nj
                     improved = True
                     moves += 1
@@ -176,7 +229,7 @@ def multi_start(chains: list[ChainInstance], capacity, solver, starts: int = 10,
     for s in range(starts):
         order = None if s == 0 else rng.permutation(len(chains))
         result = improve(chains, greedy(chains, capacity, solver, order), capacity, solver)
-        if best is None or result.cost < best.cost - 1e-9:
+        if best is None or better(result.cost, best.cost):
             best = result
     return MultiSolution(best.cost, best.placements, "multi-start", False,
                          seconds=time.perf_counter() - t0, info={"starts": starts})
@@ -184,18 +237,20 @@ def multi_start(chains: list[ChainInstance], capacity, solver, starts: int = 10,
 
 def greedy(chains: list[ChainInstance], capacity, solver, order=None) -> MultiSolution:
     """Chains in decreasing order of total rate (or in ``order``), each placed optimally on the switches
-    with capacity left."""
+    with capacity left, keeping room for the chains still to come (``place_keeping_room``). Raises
+    ValueError when the chains cannot fit at all."""
     start = time.perf_counter()
     left = np.broadcast_to(np.asarray(capacity, dtype=np.int64), (chains[0].m,)).copy()
     placements = [None] * len(chains)
     total = 0.0
     if order is None:
         order = np.argsort([-ch.total_rate for ch in chains], kind="stable")
-    for i in order:
+    order = [int(i) for i in order]
+    if not can_place(left, [chains[i].n for i in order]):
+        raise ValueError("the chains do not fit: too few switches with free slots for the VNFs to be placed")
+    for pos, i in enumerate(order):
         ch = chains[i]
-        if (left > 0).sum() < ch.n:
-            return MultiSolution(np.inf, [], "greedy", False, seconds=time.perf_counter() - start, info={"failed": True})
-        sol = solver(ch, left > 0)
+        sol = place_keeping_room(ch, left, [chains[j].n for j in order[pos + 1:]], solver)
         placements[i] = sol.placement
         total += sol.cost
         np.subtract.at(left, ch.index_of(sol.placement), 1)

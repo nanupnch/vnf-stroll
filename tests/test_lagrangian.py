@@ -48,3 +48,33 @@ def test_bound_below_proven_optimum(chains_count):
         assert result.bound <= opt.cost * (1 + 1e-9)
         independent_sum = sum(priced_chain(ch, np.zeros(ch.m))[0] for ch in chains)
         assert result.bound >= independent_sum - 1e-6
+
+
+@pytest.mark.parametrize("weighted", [False, True])
+def test_column_generation_bound_and_restricted_master(weighted):
+    """The bound never exceeds a proven optimum, is at least the subgradient bound, and the integer
+    master over the generated columns is a feasible joint placement no cheaper than the bound."""
+    from vnfstroll.exact.colgen import column_generation, restricted_master
+    from vnfstroll.metaheuristics import placement_solver
+    from vnfstroll.multi_sfc import greedy, loads
+
+    for chains_count, capacity in ((3, 1), (4, 1), (8, 2)):
+        rng = np.random.default_rng([chains_count, capacity, int(weighted)])
+        ft = FatTree.with_uniform_weights(4, rng) if weighted else FatTree(4)
+        dist = ft.distances(ft.candidates)
+        chains = [chain_instance(ft, paper_workload(ft, 40, rng), 5, dist) for _ in range(chains_count)]
+        start = greedy(chains, capacity, placement_solver(None))
+        cg = column_generation(chains, capacity, start.placements)
+        assert cg.converged and cg.lp_value == pytest.approx(cg.bound, rel=1e-6)
+        assert cg.bound >= lagrangian_bound(chains, capacity, start.cost, iterations=300).bound * (1 - 1e-9)
+        best = restricted_master(chains, capacity, cg.columns)
+        assert cg.bound * (1 - 1e-9) <= best.cost <= start.cost * (1 + 1e-9)
+        assert loads(chains, best.placements).max() <= capacity
+        assert all(len(set(p)) == 5 for p in best.placements)
+        if capacity == 1:  # small enough for the joint MILP to prove the optimum
+            opt = solve_multi_milp(chains, capacity, time_limit=120)
+            assert opt.optimal
+            assert cg.bound <= opt.cost * (1 + 1e-9) <= best.cost * (1 + 2e-9)
+            # on these instances the relaxation is tight and its columns contain an optimum
+            assert cg.bound == pytest.approx(opt.cost, rel=1e-9)
+            assert best.cost == pytest.approx(opt.cost, rel=1e-9)

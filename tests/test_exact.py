@@ -145,3 +145,58 @@ def test_top_spread_cost_on_concentrated_traffic():
                     exact = solve_top_decomposition(ft, chain_instance(ft, flows, n), table).cost
                     assert exact / flows.total_rate == pytest.approx(claim, rel=1e-12)
     assert predicted > 0
+
+
+def test_branch_and_bound_solves_tom_like_the_milp():
+    """place_chain with the migration costs of Eq. 8 (per-VNF switch costs) against the MILP."""
+    from vnfstroll import migration_instance, paper_rates
+    from vnfstroll.exact import solve_bnb
+
+    for trial in range(24):
+        rng = np.random.default_rng(trial)
+        ft = FatTree.with_uniform_weights(4, rng) if trial % 2 else FatTree(4)
+        dist = ft.distances(ft.candidates)
+        flows = paper_workload(ft, 40, rng)
+        n = int(rng.integers(2, 7))
+        current = solve_bnb(chain_instance(ft, flows, n, dist)).placement
+        later = flows.with_rates(paper_rates(rng, len(flows)))
+        mu = float(rng.choice([0.0, 1e2, 1e4, 1e6]))
+        inst = migration_instance(ft, later, current, mu, dist)
+        sol = solve_bnb(inst)
+        assert sol.cost == pytest.approx(solve_milp(inst).cost, rel=1e-9)
+        assert Checker(ft).cost(later, sol.placement, previous=current, mu=mu) == pytest.approx(sol.cost, rel=1e-9)
+
+
+def test_branch_and_bound_honours_forbidden_positions():
+    """An infinite per-VNF cost forbids a switch for that VNF only."""
+    from vnfstroll.exact import place_chain
+
+    ft = FatTree(4)
+    rng = np.random.default_rng(1)
+    for _ in range(10):
+        inst = chain_instance(ft, paper_workload(ft, 30, rng), 3)
+        cost = rng.uniform(0, 1, (3, inst.m)) * inst.total_rate
+        cost[rng.random((3, inst.m)) < 0.3] = np.inf
+        inst.node_cost = cost
+        value, idx = place_chain(inst)
+        assert value == pytest.approx(solve_brute_force(inst).cost, rel=1e-9)
+        assert np.isfinite(cost[np.arange(3), idx]).all()
+
+
+def test_top_formula_is_the_optimum_k8():
+    """min over ends of A(u) + B(v) + Lambda * (parity bound on the chain's length), any traffic."""
+    from vnfstroll.exact import top_formula
+    from vnfstroll.workload import pod_to_pod_workload
+
+    ft = FatTree(8)
+    dist = ft.distances(ft.candidates)
+    table = InnerTable(ft, m_max=11)
+    rng = np.random.default_rng(6)
+    for i in range(8):
+        if i % 4 == 0:
+            flows = pod_to_pod_workload(ft, 200, rng, int(rng.integers(8)), int(rng.integers(8)))
+        else:
+            flows = paper_workload(ft, 200, rng, source_pods=None if i % 2 else [int(rng.integers(8))])
+        for n in range(1, 14):
+            inst = chain_instance(ft, flows, n, dist)
+            assert top_formula(inst)[0] == pytest.approx(solve_top_decomposition(ft, inst, table).cost, rel=1e-12)

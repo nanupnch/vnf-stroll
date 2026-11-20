@@ -110,3 +110,37 @@ def test_chain_lns_reaches_small_optimum():
     start = greedy(chains, 1, chain_solver(ft))
     best = min(chain_lns(chains, 1, start, steps=500, seed=s).cost for s in range(3))
     assert opt.cost * (1 - 1e-9) <= best <= opt.cost * 1.01
+
+
+@pytest.mark.parametrize("n,capacity", [(7, 1), (5, 2)])
+def test_pair_resolve_is_exact_for_longer_chains_and_shared_switches(n, capacity):
+    """k = 8: two chains of 7 VNFs, and two chains on switches with two slots each, re-solved on the
+    switches they hold: the joint MILP's optimum."""
+    ft = FatTree(8)
+    dist = ft.distances(ft.candidates)
+    rng = np.random.default_rng(n)
+    chains = [chain_instance(ft, paper_workload(ft, 60, rng), n, dist) for _ in range(77 // n * capacity)]
+    start = greedy(chains, capacity, chain_solver(ft))
+    state = _State(chains, capacity, start.placements)
+    for i, j in [(0, 1), (2, 5)]:
+        own = sorted(set(state.place[i]) | set(state.place[j]))
+        room = np.array([state.cap[v] - state.load[v] + (v in state.place[i]) + (v in state.place[j]) for v in own])
+        mine = np.zeros(chains[0].m, dtype=bool)
+        mine[own] = True
+        opt = solve_multi_milp([restricted(chains[i], mine), restricted(chains[j], mine)], room)
+        assert opt.optimal
+        change = pair_resolve(state, i, j, extra=0)
+        before = state.cost[i] + state.cost[j]
+        found = before if change is None else before + change[0]
+        assert found == pytest.approx(opt.cost, rel=1e-9)
+
+
+def test_searches_reject_a_start_without_placements():
+    from vnfstroll.instance import MultiSolution
+
+    ft, _, chains = _instance(4, 3, 0)
+    empty = MultiSolution(np.inf, [], "none", False)
+    with pytest.raises(ValueError):
+        chain_lns(chains, 1, empty, steps=5)
+    with pytest.raises(ValueError):
+        simulated_annealing(chains, 1, empty, moves=10)

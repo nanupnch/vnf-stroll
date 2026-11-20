@@ -10,11 +10,12 @@ release goes in a new directory with a new version number.
 |---|---|---|---|---|---|
 | TOP-1 | 390 | `k8` (unweighted) | one VM pair at rate 1: 10 same-rack, 10 same-pod and 10 cross-pod pairs | 1–13 | exact search; checked by the MILP and the closed form |
 | TOP, unweighted | 55 | `k8` | 5 workloads of 1000 VM pairs (`paper-l1000-0` … `-4`) | 3–13 | ingress/egress decomposition; checked by the MILP |
-| TOP, weighted links | 9 | `k8-weighted-0` … `-2` | 1 workload of 1000 VM pairs per topology (`paper-l1000-w0` … `-w2`) | 3, 5, 7 | MILP (HiGHS, relative gap 1e-9); re-solved once more |
+| TOP, weighted links | 9 | `k8-weighted-0` … `-2` | 1 workload of 1000 VM pairs per topology (`paper-l1000-w0` … `-w2`) | 3, 5, 7 | MILP (HiGHS, relative gap 1e-9); checked by branch and bound |
 
-The weighted set has a single exact method: its check re-runs the same MILP and so guards against
-corrupted files, not against an error in the model. Every stored placement is also re-costed by an
-independent checker that shares no code with the solvers.
+The 64 TOP optima (unweighted and weighted) are also re-derived by branch and bound
+(`vnfstroll/exact/chain_bnb.py`), an exact method that shares no code with the MILP or the searches; it
+was added on 2026-11-15 and reproduces all of them (the data files are unchanged). Every stored
+placement is re-costed by an independent checker that shares no code with the solvers.
 
 Workloads: with probability 0.8 the two VMs of a pair are under the same edge switch, otherwise the
 destination is a uniformly random other host. Rates: 25% in [0, 3000), 70% in [3000, 7000] and 5% in
@@ -41,8 +42,8 @@ unweighted links).
 ## Checking
 
 ```
-python -m experiments.benchmark verify             # checksums and re-costed placements (seconds)
-python -m experiments.benchmark verify --reprove   # also re-solves every instance (about 15 minutes)
+python -m experiments.benchmark verify             # checksums, re-costed placements, branch and bound (seconds)
+python -m experiments.benchmark verify --reprove   # also re-solves every instance by MILP (about 15 minutes)
 python -m experiments.benchmark export --out DIR   # regenerates the release into DIR
 python -m experiments.benchmark compare FILE       # scores placements computed by other code
 ```

@@ -122,3 +122,68 @@ def test_weighted_chain_solver_uses_the_milp():
     available[:5] = False
     sol = chain_solver(ft)(inst, available)
     assert available[inst.index_of(sol.placement)].all()
+
+
+def test_can_place_matches_a_max_flow_check():
+    """Chains fit on the free slots exactly when a flow from chains to switches saturates every chain."""
+    from scipy.sparse import csr_matrix
+    from scipy.sparse.csgraph import maximum_flow
+
+    from vnfstroll.multi_sfc import can_place
+
+    rng = np.random.default_rng(0)
+    for _ in range(600):
+        m, chains_count = int(rng.integers(2, 8)), int(rng.integers(1, 6))
+        left, need = rng.integers(0, 4, m), rng.integers(1, m + 2, chains_count)
+        size = chains_count + m + 2
+        cap = np.zeros((size, size), dtype=np.int32)
+        for r in range(chains_count):
+            cap[0, 1 + r] = need[r]
+            cap[1 + r, 1 + chains_count:1 + chains_count + m] = 1
+        cap[1 + chains_count:1 + chains_count + m, size - 1] = left
+        fits = maximum_flow(csr_matrix(cap), 0, size - 1).flow_value == need.sum()
+        assert can_place(left, need) == fits
+
+
+def test_greedy_fills_every_slot_with_two_per_switch():
+    """k = 8, two VNFs per switch, 32 chains of 5: the cheapest placement of a chain can strand the
+    last slots on fewer than 5 switches; greedy keeps room and uses all 160 slots."""
+    from vnfstroll.metaheuristics import chain_lns, placement_solver
+
+    ft = FatTree(8)
+    dist = ft.distances(ft.candidates)
+    for seed in range(3):
+        rng = np.random.default_rng([seed, 99])
+        chains = [chain_instance(ft, paper_workload(ft, 60, rng), 5, dist) for _ in range(32)]
+        gr = greedy(chains, 2, placement_solver(None, rng=np.random.default_rng(seed)))
+        assert loads(chains, gr.placements).tolist() == [2] * 80
+        assert all(len(set(p)) == 5 for p in gr.placements)
+        sol = chain_lns(chains, 2, gr, steps=40, seed=seed)
+        assert sol.cost <= gr.cost * (1 + 1e-12)
+        assert loads(chains, sol.placements).max() <= 2 and all(len(set(p)) == 5 for p in sol.placements)
+
+
+def test_greedy_keeps_room_with_mixed_capacities():
+    from vnfstroll.metaheuristics import placement_solver
+    from vnfstroll.multi_sfc import can_place
+
+    ft = FatTree(4)
+    dist = ft.distances(ft.candidates)
+    for seed in range(20):
+        rng = np.random.default_rng(seed)
+        cap = rng.integers(1, 4, ft.num_switches)
+        n = int(rng.integers(3, 7))
+        count = int(cap.sum() // n)
+        while count and not can_place(cap, [n] * count):
+            count -= 1
+        chains = [chain_instance(ft, paper_workload(ft, 20, rng), n, dist) for _ in range(count)]
+        gr = greedy(chains, cap, placement_solver(None))
+        assert (loads(chains, gr.placements) <= cap).all()
+        assert all(len(set(p)) == n for p in gr.placements)
+
+
+def test_greedy_says_when_the_chains_cannot_fit():
+    ft = FatTree(4)
+    chains = [chain_instance(ft, paper_workload(ft, 20, np.random.default_rng(i)), 5) for i in range(5)]
+    with pytest.raises(ValueError, match="do not fit"):
+        greedy(chains, 1, chain_solver(ft))  # 25 VNFs, 20 switches

@@ -111,6 +111,20 @@ def diurnal_multiplier(hour: float, start_hour: float, period: int = 12, tau_min
     return 1.0 + eq9_tau(hour - start_hour, period, tau_min)
 
 
+def hot_pod_rates(ft: FatTree, flows: Flows, pod: int, share: float) -> np.ndarray:
+    """Rates with the VM pairs whose source is in ``pod`` scaled so that the pod is the source of
+    ``share`` of the traffic: a pod-level hot spot on a fixed set of VM pairs."""
+    if not 0.0 < share < 1.0:
+        raise ValueError("share must be between 0 and 1")
+    hot = ft.pod[flows.src] == pod
+    inside, outside = flows.rate[hot].sum(), flows.rate[~hot].sum()
+    if inside <= 0 or outside <= 0:
+        raise ValueError("the pod must hold some of the VM pairs, and not all")
+    rate = flows.rate.copy()
+    rate[hot] *= share * outside / ((1.0 - share) * inside)
+    return rate
+
+
 def pod_shares(ft: FatTree, flows: Flows) -> tuple[np.ndarray, np.ndarray]:
     """Fraction of the total rate whose source (resp. destination) host is in each pod."""
     total = flows.total_rate

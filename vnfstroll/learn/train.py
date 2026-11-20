@@ -3,7 +3,8 @@
 Each instance is rolled out several times by sampling, and the mean cost of its rollouts is the baseline
 (the shared baseline of Kwon et al., POMO, NeurIPS 2020; Kool et al. use a greedy rollout of the best
 model so far instead). Costs are divided by the instance's total rate so instances of different sizes
-weigh alike. Adam, learning rate 1e-4 and gradient clipping at norm 1 follow Kool et al.
+weigh alike. Adam and gradient clipping at norm 1 follow Kool et al., who use a learning rate of 1e-4
+(the default here); R7 was trained with 3e-4 and an entropy bonus of 0.02 (experiments/r7_learned.py).
 
 Two additions keep training from stalling. Without them the policy turned deterministic within a few
 hundred steps (identical rollouts give zero advantage, hence no gradient) on a pattern that is good when

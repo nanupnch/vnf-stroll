@@ -122,7 +122,7 @@ def save(policy: AttentionPolicy, path, meta: dict) -> None:
 
 
 def load(path) -> tuple[AttentionPolicy, dict]:
-    data = torch.load(path, map_location="cpu", weights_only=False)
+    data = torch.load(path, map_location="cpu", weights_only=True)
     policy = AttentionPolicy(**data["config"])
     policy.load_state_dict(data["state_dict"])
     policy.eval()

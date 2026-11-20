@@ -87,3 +87,69 @@ def test_odd_n_bound_and_condition(k8):
             if no_rack_term:
                 assert best == pytest.approx(odd_lower_bound(ft, flows, n), rel=1e-9)
                 assert best == pytest.approx(opt, rel=1e-9)
+
+
+def test_hosts_see_the_switches_at_tree_distances():
+    """Host-to-switch hops are the distances of the tree core - pod - rack - host."""
+    from vnfstroll.exact import tree_distance
+
+    for k in (4, 8):
+        ft = FatTree(k)
+        for h in ft.hosts[:: max(1, k // 2)]:
+            hops = ft.hop_distances(int(h))
+            assert all(hops[v] == tree_distance(ft, int(h), int(v)) for v in ft.switches)
+
+
+def test_entry_cost_follows_the_majority_rule(k8):
+    """The switch with the least entry cost is a core switch unless one pod is the source of more than
+    half of the traffic, then an aggregation switch of that pod unless one rack is, then its edge
+    switch (the 1-median of a tree moves into a branch only when it holds over half of the weight)."""
+    ft, _, dist, _ = k8
+    rng = np.random.default_rng(1)
+    for i in range(120):
+        flows = _concentrated(ft, rng, i)
+        entry = dist[:, flows.src] @ flows.rate
+        pod_share = np.bincount(ft.pod[flows.src], weights=flows.rate, minlength=ft.k) / flows.total_rate
+        rack_share = np.bincount(ft.rack[flows.src], weights=flows.rate, minlength=ft.num_nodes) / flows.total_rate
+        if abs(pod_share.max() - 0.5) < 1e-6 or abs(rack_share.max() - 0.5) < 1e-6:
+            continue
+        expected = 0 if pod_share.max() < 0.5 else (2 if rack_share.max() > 0.5 else 1)
+        assert ft.layer[int(np.argmin(entry))] == expected
+
+
+@pytest.mark.parametrize("k,m_max", [(8, 20), (10, 11), (12, 11)])
+def test_inner_strolls_meet_the_parity_bound(k, m_max):
+    """For every class of switch pairs, the fewest hops through m other switches is max(m + 1, d)
+    raised to the parity of d: the fact behind ``top_formula``. The k-ary fat-tree is a subgraph of
+    every larger one with the same classes and distances, so k = 8 (chains of up to 22 VNFs) settles
+    all k >= 8; k = 10 and 12 are repeated as a check."""
+    from vnfstroll.exact import chain_length_bound
+
+    ft = FatTree(k)
+    table = InnerTable(ft, m_max=m_max, check="none")
+    assert table.num_classes == 17
+    for c in table.classes:
+        u, v = table.representatives[c]
+        d = ft.hop_distances(u)[v]
+        for m in range(m_max + 1):
+            assert table.values[c, m] == chain_length_bound(d, m + 2)
+
+
+def test_the_optimal_placements_do_not_depend_on_the_traffic(k8):
+    """n = 3 and traffic spread over the pods: the same 384 placements (core, aggregation, core of
+    one core group) are optimal for different workloads."""
+    import itertools
+
+    ft, _, dist, _ = k8
+    S = ft.num_switches
+    P = np.array(list(itertools.permutations(range(S), 3)))
+    D = dist[:, :S]
+    sets = []
+    for seed in (10, 11):
+        flows = paper_workload(ft, 500, np.random.default_rng(seed))
+        A, B = dist[:, flows.src] @ flows.rate, dist[:, flows.dst] @ flows.rate
+        cost = A[P[:, 0]] + B[P[:, 2]] + flows.total_rate * (D[P[:, 0], P[:, 1]] + D[P[:, 1], P[:, 2]])
+        best = P[np.isclose(cost, cost.min(), rtol=1e-12)]
+        assert cost.min() == pytest.approx(8 * flows.total_rate, rel=1e-12)
+        sets.append({tuple(p) for p in best.tolist()})
+    assert len(sets[0]) == 384 and sets[0] == sets[1]

@@ -10,11 +10,28 @@ exceptions because their pods are too small.
 TOP. Every host is exactly 3 hops from every core switch. If no pod holds more than half of the
 traffic, the optimal chain starts and ends at core switches (odd n); ``top_spread_cost`` gives the
 resulting cost per unit of traffic.
+
+TOP for any traffic. Seen from a host, the switches are at the distances of a tree: the cores at 3, the
+host's pod at 2, its rack at 1 (``tree_distance``). So the entry cost A and the exit cost B are the
+objective of the 1-median problem on a tree, whose minimizer moves into a branch only when that branch
+holds more than half of the weight (Goldman, Transportation Science 5, 1971): a core switch, unless one
+pod holds more than half of the traffic, then an aggregation switch of that pod, unless one rack holds
+more than half, then its edge switch. A chain of n switches between ends at distance d has at least
+max(n - 1, d) hops, and its parity is that of d on a bipartite graph (``chain_length_bound``). Hence
+
+    OPT >= min over u != v of A(u) + B(v) + Lambda * chain_length_bound(d(u, v), n),
+
+and this is the optimum whenever the best pair of ends is joined by a chain of exactly that length
+(``top_formula``). On fat-trees with k >= 8 that holds for every pair of switches and every n tried
+(n <= 13 for k = 8..16, n <= 22 for k = 8; tests/test_theory.py).
 """
 
 from __future__ import annotations
 
-from ..fattree import FatTree
+import numpy as np
+
+from ..fattree import AGG, CORE, FatTree
+from ..instance import ChainInstance
 from ..workload import Flows, pod_shares
 
 PAIR_DISTANCE = {"same-host": 0, "same-rack": 2, "same-pod": 4, "cross-pod": 6}
@@ -62,3 +79,42 @@ def top_spread_cost(ft: FatTree, flows: Flows, n: int) -> float | None:
     if n % 2:
         return n + 5.0
     return n + 6.0 - 2.0 * max(f_src.max(), f_dst.max())
+
+
+def tree_distance(ft: FatTree, host: int, switch: int) -> int:
+    """Hops from a host to a switch, read off the tree core - pod - rack - host: 3 to a core; 2 or 4 to
+    an aggregation switch (own pod or another); 1, 3 or 5 to an edge switch (own rack, own pod, another
+    pod). Equal to the shortest-path distance in the unweighted fat-tree."""
+    layer = int(ft.layer[switch])
+    if layer == CORE:
+        return 3
+    same_pod = ft.pod[switch] == ft.pod[host]
+    if layer == AGG:
+        return 2 if same_pod else 4
+    if ft.rack[host] == switch:
+        return 1
+    return 3 if same_pod else 5
+
+
+def chain_length_bound(d, n: int, bipartite: bool = True):
+    """Fewest hops of a chain of n distinct switches whose first and last switch are d hops apart:
+    at least max(n - 1, d), and of the parity of d on a bipartite graph. ``d`` may be an array."""
+    d = np.asarray(d)
+    length = np.maximum(d, n - 1)
+    return length + (length - d) % 2 if bipartite else length
+
+
+def top_formula(inst: ChainInstance, bipartite: bool = True) -> tuple[float, int, int]:
+    """The lower bound min over u != v of A(u) + B(v) + Lambda * chain_length_bound(d(u, v), n) for an
+    instance on unit link weights, with the candidate indices of a minimizing pair (ingress, egress).
+    For n = 1 it is min A(v) + B(v), which is exact. It is the optimum whenever a chain of that length
+    joins the pair, which ``solve_top_best_first`` checks (and it searches on if not)."""
+    if inst.node_cost is not None:
+        raise ValueError("the formula is for TOP")
+    if inst.n == 1:
+        v = int(np.argmin(inst.A + inst.B))
+        return float(inst.A[v] + inst.B[v]), v, v
+    total = inst.A[:, None] + inst.B[None, :] + inst.total_rate * chain_length_bound(inst.D, inst.n, bipartite)
+    np.fill_diagonal(total, np.inf)
+    u, v = (int(x) for x in np.unravel_index(int(np.argmin(total)), total.shape))
+    return float(total[u, v]), u, v

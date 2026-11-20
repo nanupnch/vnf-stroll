@@ -5,7 +5,10 @@ follow the DP-Stroll (Algo. 2) from s_i to s_j through n - 2 distinct other swit
 minimizes a + b is kept, where a = A(s_i) + B(s_j) and b is the inner stroll cost, scaled by Lambda
 because every flow traverses the inner chain. As printed, the loops run over i < j only, so each pair
 of switches is tried in one orientation (the text says all pairs are checked); ``orientations="both"``
-tries both. For n = 1 and 2 the paper notes simple exact solutions, which are used here.
+tries both. Line 6 is printed as ``if (a + b) <= C_a(p)``, which keeps the last of several pairs with
+the same a + b; ``pair_ties`` chooses between that ("last") and the first such pair ("first", the
+default: every reported result used it, and the two give the same costs on the workloads of R5).
+For n = 1 and 2 the paper notes simple exact solutions, which are used here.
 """
 
 from __future__ import annotations
@@ -29,6 +32,7 @@ def top_dp(
     rng=None,
     inner_table=None,
     max_extra: int = 60,
+    pair_ties: str = "first",
 ) -> Solution:
     """Algo. 3. ``order`` lists the candidate switches (node ids) in loop order (default: candidate order).
     ``inner="exact"`` replaces the DP-Stroll by exact inner strolls from an ``InnerTable`` (unweighted
@@ -38,6 +42,8 @@ def top_dp(
         raise ValueError("orientations must be 'printed' or 'both'")
     if inner not in ("dp", "exact"):
         raise ValueError("inner must be 'dp' or 'exact'")
+    if pair_ties not in ("first", "last"):
+        raise ValueError("pair_ties must be 'first' or 'last'")
     if inst.node_cost is not None:
         raise ValueError("Algo. 3 solves TOP")
     start = time.perf_counter()
@@ -87,9 +93,10 @@ def top_dp(
                 results[pi, pj] = found
 
     best, best_pair = np.inf, None
-    for pair in sorted(results):  # i outer, j inner, as in the printed loops; strict < keeps the first
-        if results[pair][0] < best:
-            best, best_pair = results[pair][0], pair
+    for pair in sorted(results):  # i outer, j inner, as in the printed loops
+        value = results[pair][0]
+        if value < best or (pair_ties == "last" and value <= best):
+            best, best_pair = value, pair
     info = {"pairs_tried": len(results) + without_stroll, "pairs_without_stroll": without_stroll, "estimate": best}
     if best_pair is None:
         info["failed"] = True

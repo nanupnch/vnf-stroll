@@ -104,3 +104,15 @@ def test_invalid_arguments():
         locality_workload(ft, 10, np.random.default_rng(0), Locality(external=1.0))
     with pytest.raises(ValueError):
         locality_workload(FatTree(2), 10, np.random.default_rng(0), PAPER_LOCALITY)
+
+
+def test_hot_pod_rates_set_the_pods_share():
+    from vnfstroll.workload import hot_pod_rates
+
+    ft = FatTree(8)
+    flows = paper_workload(ft, 800, np.random.default_rng(3))
+    for pod, share in ((0, 0.6), (5, 0.8)):
+        hot = flows.with_rates(hot_pod_rates(ft, flows, pod, share))
+        f_src, _ = pod_shares(ft, hot)
+        assert f_src[pod] == pytest.approx(share) and int(np.argmax(f_src)) == pod
+        assert (hot.rate[ft.pod[flows.src] != pod] == flows.rate[ft.pod[flows.src] != pod]).all()

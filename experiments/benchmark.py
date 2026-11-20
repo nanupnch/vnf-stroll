@@ -15,9 +15,10 @@ The released files are frozen: data/benchmark/MANIFEST.sha256 holds a SHA-256 ch
 and ``export`` refuses to write into a directory that has one. ``export --out DIR`` writes a fresh copy
 elsewhere (to check that the code still regenerates the release); ``freeze DIR`` writes the manifest.
 
-``verify`` checks the checksums and re-costs every stored placement with the independent checker;
-``verify --reprove`` also re-solves every instance with a second exact method (the MILP, and for TOP-1
-the closed form as well) and checks that it finds the same optimum.
+``verify`` checks the checksums, re-costs every stored placement with the independent checker and
+re-derives every TOP optimum by branch and bound (``vnfstroll.exact.chain_bnb``, milliseconds each);
+``verify --reprove`` also re-solves every instance with the MILP (and for TOP-1 the closed form as
+well) and checks that it finds the same optimum.
 
 ``compare FILE`` reads placements computed elsewhere, as a CSV with columns ``id`` and ``placement``
 (switch names in VNF order, separated by spaces) and optionally ``reported_cost`` (the cost that code
@@ -38,7 +39,7 @@ import numpy as np
 
 from experiments.common import DATA, RESULTS, md_table, metadata, write_csv, write_report
 from vnfstroll import Checker, FatTree, Flows, chain_instance, paper_workload
-from vnfstroll.exact import InnerTable, solve_milp, solve_top_decomposition, top1_closed_form, top1_search
+from vnfstroll.exact import InnerTable, place_chain, solve_milp, solve_top_decomposition, top1_closed_form, top1_search
 from vnfstroll.fattree import PAIR_TYPES
 from vnfstroll.heuristics import dp_stroll, top_dp
 
@@ -168,7 +169,8 @@ def verify(args) -> None:
     with (base / "instances.csv").open() as fh:
         instances = list(csv.DictReader(fh))
     graphs = {}
-    worst = {"recost": 0.0, "reprove": 0.0}
+    worst = {"recost": 0.0, "reprove": 0.0, "bnb": 0.0}
+    checked = 0
     started = time.perf_counter()
     for i, inst in enumerate(instances):
         tname = inst["topology"]
@@ -191,6 +193,12 @@ def verify(args) -> None:
         worst["recost"] = max(worst["recost"], rel)
         if rel > 1e-12:
             raise SystemExit(f"{inst['id']}: stored placement costs {chk.cost(flows, placement)}, stored optimum {optimum}")
+        if inst["problem"] != "TOP-1":  # with one VM pair nearly all placements tie and the bound prunes little
+            rel = abs(place_chain(chain_instance(ft, flows, n, dist))[0] / optimum - 1)
+            worst["bnb"] = max(worst["bnb"], rel)
+            checked += 1
+            if rel > 1e-9:
+                raise SystemExit(f"{inst['id']}: branch and bound disagrees with the stored optimum {optimum}")
         if args.reprove:
             sol = solve_milp(chain_instance(ft, flows, n, dist), time_limit=1800)
             if not sol.optimal:
@@ -204,6 +212,7 @@ def verify(args) -> None:
         if (i + 1) % 100 == 0:
             print(f"{i + 1} instances checked", flush=True)
     print(f"re-costed {len(instances)} stored placements: largest relative difference {worst['recost']:.1e}")
+    print(f"re-derived the {checked} TOP optima by branch and bound: largest relative difference {worst['bnb']:.1e}")
     if args.reprove:
         print(f"re-proved {len(instances)} optima with the MILP (and the closed form for TOP-1): largest relative difference {worst['reprove']:.1e}")
     print(f"verified in {time.perf_counter() - started:.0f} s")
