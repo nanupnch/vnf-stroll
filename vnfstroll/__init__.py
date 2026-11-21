@@ -1,4 +1,4 @@
-"""Exact baselines for VNF placement and migration in fat-tree data centers."""
+"""Exact baselines for placing and migrating one VNF chain in fat-tree data centers."""
 
 from .graph import Graph
 from .fattree import FatTree

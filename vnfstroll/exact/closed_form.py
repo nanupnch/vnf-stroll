@@ -108,7 +108,7 @@ def top_formula(inst: ChainInstance, bipartite: bool = True) -> tuple[float, int
     """The lower bound min over u != v of A(u) + B(v) + Lambda * chain_length_bound(d(u, v), n) for an
     instance on unit link weights, with the candidate indices of a minimizing pair (ingress, egress).
     For n = 1 it is min A(v) + B(v), which is exact. It is the optimum whenever a chain of that length
-    joins the pair, which ``solve_top_best_first`` checks (and it searches on if not)."""
+    joins the pair, which holds on fat-trees with k >= 8 for n <= 22 (tests/test_theory.py)."""
     if inst.node_cost is not None:
         raise ValueError("the formula is for TOP")
     if inst.n == 1:

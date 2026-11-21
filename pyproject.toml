@@ -1,9 +1,9 @@
 [project]
 name = "vnfstroll"
 version = "0.1.0"
-description = "Exact baselines for VNF placement and migration in fat-tree data centers"
+description = "Exact solvers for placing and migrating one VNF chain in fat-tree data centers"
 requires-python = ">=3.11"
-dependencies = ["numpy", "scipy", "matplotlib", "torch"]
+dependencies = ["numpy", "scipy"]
 
 [tool.pytest.ini_options]
 pythonpath = ["."]

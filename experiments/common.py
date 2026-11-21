@@ -14,7 +14,6 @@ import scipy
 
 ROOT = Path(__file__).resolve().parent.parent
 RESULTS = ROOT / "results"
-DATA = ROOT / "data"
 
 
 def _run(cmd) -> str:

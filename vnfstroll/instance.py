@@ -58,19 +58,6 @@ class Solution:
     info: dict = field(default_factory=dict)
 
 
-@dataclass
-class MultiSolution:
-    """Placements of several chains that share switch capacity."""
-
-    cost: float  # sum of the chains' Eq. 1 costs
-    placements: list[tuple[int, ...]]  # one placement (node ids) per chain
-    method: str
-    optimal: bool
-    bound: float | None = None
-    seconds: float = 0.0
-    info: dict = field(default_factory=dict)
-
-
 def chain_instance(graph: Graph, flows: Flows, n: int, dist: np.ndarray | None = None) -> ChainInstance:
     """Instance of TOP (TOP-1 for a single flow). ``dist`` may hold precomputed
     ``graph.distances(graph.candidates)`` to avoid recomputing shortest paths."""
