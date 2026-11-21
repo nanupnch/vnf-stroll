@@ -1,9 +1,11 @@
 """The constructions and bounds of the theory note (Theorems 1-3), checked with the independent checker and the exact solvers."""
 
+import itertools
+
 import numpy as np
 import pytest
 
-from vnfstroll import Checker, FatTree, Flows, chain_instance, paper_workload
+from vnfstroll import Checker, FatTree, Flows, Graph, chain_instance, paper_workload
 from vnfstroll.exact import InnerTable, solve_top_decomposition, top1_lower_bound, top_spread_cost
 from vnfstroll.exact.constructions import (
     concentration,
@@ -138,8 +140,6 @@ def test_inner_strolls_meet_the_parity_bound(k, m_max):
 def test_the_optimal_placements_do_not_depend_on_the_traffic(k8):
     """n = 3 and traffic spread over the pods: the same 384 placements (core, aggregation, core of
     one core group) are optimal for different workloads."""
-    import itertools
-
     ft, _, dist, _ = k8
     S = ft.num_switches
     P = np.array(list(itertools.permutations(range(S), 3)))
@@ -153,3 +153,41 @@ def test_the_optimal_placements_do_not_depend_on_the_traffic(k8):
         assert cost.min() == pytest.approx(8 * flows.total_rate, rel=1e-12)
         sets.append({tuple(p) for p in best.tolist()})
     assert len(sets[0]) == 384 and sets[0] == sets[1]
+
+
+def _small_graphs(rng):
+    """Rings, grids and random connected graphs on 7 to 12 nodes, all links of length 1."""
+    for m in (8, 11):
+        yield Graph(m, [(i, (i + 1) % m) for i in range(m)])
+    for r, c in ((3, 3), (3, 4)):
+        links = [(i * c + j, i * c + j + 1) for i in range(r) for j in range(c - 1)]
+        links += [(i * c + j, (i + 1) * c + j) for i in range(r - 1) for j in range(c)]
+        yield Graph(r * c, links)
+    for _ in range(12):
+        m = int(rng.integers(7, 12))
+        links = {(int(rng.integers(v)), v) for v in range(1, m)}
+        for _ in range(int(rng.integers(0, 4))):
+            a, b = sorted(int(x) for x in rng.choice(m, 2, replace=False))
+            links.add((a, b))
+        yield Graph(m, sorted(links))
+
+
+def test_some_optimal_chain_has_its_ends_within_n_minus_1_hops():
+    """Compactness: A is Lambda-Lipschitz, so if the ends of a chain are more than n - 1 hops apart,
+    the last n nodes of a shortest path between them form a chain that costs no more. Hence on unit
+    links some optimal chain has its two ends at most n - 1 hops apart, whatever the traffic.
+    Checked by enumerating every chain on small graphs."""
+    rng = np.random.default_rng(5)
+    for graph in _small_graphs(rng):
+        D = graph.distances()
+        m = graph.num_nodes
+        for n in range(2, 5):
+            P = np.array(list(itertools.permutations(range(m), n)))
+            span = D[P[:, 0], P[:, -1]]
+            for _ in range(8):
+                size = int(rng.integers(1, 6))
+                flows = Flows(rng.integers(0, m, size), rng.integers(0, m, size), rng.random(size) + 0.1)
+                A, B = D[:, flows.src] @ flows.rate, D[:, flows.dst] @ flows.rate
+                cost = A[P[:, 0]] + B[P[:, -1]] + flows.total_rate * D[P[:, :-1], P[:, 1:]].sum(axis=1)
+                best = np.isclose(cost, cost.min(), rtol=1e-12, atol=1e-9)
+                assert span[best].min() <= n - 1

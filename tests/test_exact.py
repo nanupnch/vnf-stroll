@@ -200,3 +200,45 @@ def test_top_formula_is_the_optimum_k8():
         for n in range(1, 14):
             inst = chain_instance(ft, flows, n, dist)
             assert top_formula(inst)[0] == pytest.approx(solve_top_decomposition(ft, inst, table).cost, rel=1e-12)
+
+
+def _full_offline_program(epochs, start, mu):
+    """The offline optimum by a dynamic program with the full matrix of moving costs between placements."""
+    m, n = epochs[0].m, epochs[0].n
+    P = np.array(list(itertools.permutations(range(m), n)))
+    D = epochs[0].D
+    move = mu * D[P[:, None, :], P[None, :, :]].sum(axis=2)
+    value = mu * D[np.asarray(start)[None, :], P].sum(axis=1) + np.array([epochs[0].cost(p) for p in P])
+    for inst in epochs[1:]:
+        value = (value[:, None] + move).min(axis=0) + np.array([inst.cost(p) for p in P])
+    return float(value.min())
+
+
+def test_offline_optimum_matches_the_full_program_and_the_checker():
+    """The coordinate-by-coordinate dynamic program of exact/offline.py against the full one, and its
+    sequence of placements re-costed by the independent checker (moves included)."""
+    from vnfstroll import Graph
+    from vnfstroll.exact import offline_optimum
+
+    rng = np.random.default_rng(9)
+    ring = Graph(7, [(i, (i + 1) % 7) for i in range(7)])
+    cases = [(FatTree(4), 1), (FatTree(4), 2), (ring, 3)]
+    for graph, n in cases:
+        chk = Checker(graph)
+        dist = graph.distances(graph.candidates)
+        for trial in range(3):
+            if isinstance(graph, FatTree):
+                flows = [paper_workload(graph, 20, rng) for _ in range(5)]
+            else:
+                flows = [Flows(rng.integers(0, 7, 4), rng.integers(0, 7, 4), rng.random(4) + 0.1) for _ in range(5)]
+            epochs = [chain_instance(graph, f, n, dist) for f in flows]
+            start = rng.choice(epochs[0].m, n, replace=False)
+            mu = [0.05, 0.5, 3.0][trial] * np.mean([f.total_rate for f in flows])
+            value, path = offline_optimum(epochs, start, mu)
+            assert value == pytest.approx(_full_offline_program(epochs, start, mu), rel=1e-9)
+            cand = epochs[0].candidates
+            total, previous = 0.0, cand[start]
+            for f, idx in zip(flows, path):
+                total += chk.cost(f, cand[list(idx)], previous=previous, mu=mu)
+                previous = cand[list(idx)]
+            assert total == pytest.approx(value, rel=1e-9)
