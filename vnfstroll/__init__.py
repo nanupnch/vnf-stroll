@@ -1,9 +1,9 @@
-"""Exact baselines for placing and migrating one VNF chain in fat-tree data centers."""
+"""Exact solvers, competitive online algorithms, and worst-case game analysis for VNF chain placement and migration."""
 
 from .graph import Graph
 from .fattree import FatTree
 from .workload import Flows, paper_rates, paper_workload
-from .instance import ChainInstance, Solution, chain_instance, migration_instance
+from .instance import ChainInstance, Solution, chain_instance, migration_instance, weighted_instance
 from .checker import Checker
 
 __all__ = [
@@ -16,5 +16,6 @@ __all__ = [
     "Solution",
     "chain_instance",
     "migration_instance",
+    "weighted_instance",
     "Checker",
 ]

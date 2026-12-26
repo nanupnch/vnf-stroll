@@ -7,7 +7,8 @@ VNF of the chain, and y carries one unit of flow from layer j to layer j + 1:
     sum_v y[j, u, v] = x[j, u]        sum_u y[j, u, v] = x[j + 1, v].
 
 With x integral, y is forced to the transitions of the placement, so y can stay continuous.
-Objective: sum_v A(v) x[1, v] + B(v) x[n, v] + Lambda sum c(u, v) y[j, u, v] + node costs.
+Objective: sum_v A(v) x[1, v] + B(v) x[n, v] + Lambda sum w_j c(u, v) y[j, u, v] + node costs
+(Eq. 1: every w_j = 1).
 """
 
 from __future__ import annotations
@@ -31,12 +32,12 @@ class _Model:
         self.ncols = 0
         self.nrows = 0
 
-    def add_columns(self, cost, integer: bool, ub: float) -> np.ndarray:
+    def add_columns(self, cost, integer: bool, ub) -> np.ndarray:
         cost = np.asarray(cost, dtype=float).ravel()
         idx = self.ncols + np.arange(len(cost))
         self.c.append(cost)
         self.integer.append(np.full(len(cost), 1.0 if integer else 0.0))
-        self.ub.append(np.full(len(cost), ub))
+        self.ub.append(np.broadcast_to(np.asarray(ub, dtype=float).ravel(), cost.shape))
         self.ncols += len(cost)
         return idx
 
@@ -53,20 +54,17 @@ class _Model:
         self.cols.append(cols.ravel())
         self.vals.append(np.broadcast_to(np.asarray(value, dtype=float), cols.shape).ravel())
 
-    def solve(self, time_limit, mip_rel_gap, verbose):
+    def solve(self):
         matrix = coo_matrix(
             (np.concatenate(self.vals), (np.concatenate(self.rows), np.concatenate(self.cols))),
             shape=(self.nrows, self.ncols),
         ).tocsr()
-        options = {"disp": verbose, "mip_rel_gap": mip_rel_gap}
-        if time_limit is not None:
-            options["time_limit"] = float(time_limit)
         res = milp(
             np.concatenate(self.c),
             constraints=LinearConstraint(matrix, np.concatenate(self.lower), np.concatenate(self.upper)),
             integrality=np.concatenate(self.integer),
             bounds=Bounds(np.zeros(self.ncols), np.concatenate(self.ub)),
-            options=options,
+            options={"mip_rel_gap": 1e-9},
         )
         info = {
             "status": int(res.status),
@@ -86,7 +84,8 @@ def _add_chain(model: _Model, inst: ChainInstance) -> np.ndarray:
     cx[n - 1] += inst.B
     if inst.node_cost is not None:
         cx += inst.node_cost
-    x = model.add_columns(cx, integer=True, ub=1.0).reshape(n, m)
+    allowed = np.isfinite(cx)              # an infinite cost forbids the candidate
+    x = model.add_columns(np.where(allowed, cx, 0.0), integer=True, ub=allowed).reshape(n, m)
     # each VNF on exactly one candidate
     first = model.add_rows(n, 1.0, 1.0)
     model.add_entries(first + np.repeat(np.arange(n), m), x.ravel(), 1.0)
@@ -95,8 +94,9 @@ def _add_chain(model: _Model, inst: ChainInstance) -> np.ndarray:
     model.add_entries(first + np.tile(np.arange(m), n), x.ravel(), 1.0)
     if n > 1:
         off_u, off_v = np.nonzero(~np.eye(m, dtype=bool))
-        trans_cost = inst.total_rate * inst.D[off_u, off_v]
+        rates = np.broadcast_to(np.asarray(inst.hop_rates, dtype=float), (n - 1,))
         for j in range(n - 1):
+            trans_cost = rates[j] * inst.D[off_u, off_v]
             y = model.add_columns(trans_cost, integer=False, ub=np.inf)
             out_row = model.add_rows(m, 0.0, 0.0)  # flow out of (j, u)
             model.add_entries(out_row + off_u, y, 1.0)
@@ -115,16 +115,11 @@ def _placement(res, x: np.ndarray) -> np.ndarray:
     return idx
 
 
-def solve_milp(
-    inst: ChainInstance,
-    time_limit: float | None = None,
-    mip_rel_gap: float = 1e-9,
-    verbose: bool = False,
-) -> Solution:
+def solve_milp(inst: ChainInstance) -> Solution:
     start = time.perf_counter()
     model = _Model()
     x = _add_chain(model, inst)
-    res, info = model.solve(time_limit, mip_rel_gap, verbose)
+    res, info = model.solve()
     seconds = time.perf_counter() - start
     bound = getattr(res, "mip_dual_bound", None)
     if res.x is None:

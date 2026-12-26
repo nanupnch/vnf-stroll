@@ -1,8 +1,9 @@
-"""Explicit optimal placements on unweighted fat-trees: the constructions behind the closed forms.
+"""Explicit placements on fat-trees with links of length 1: the constructions behind R1 and R2.
 
-Each function builds a placement whose cost meets a lower bound, which proves that bound is the
-optimum. The proofs are in the theory note (Theorems 1-3); the tests check every construction with the independent
-checker and against the exact solvers.
+``top1_construction`` and ``spread_placement`` meet the lower bounds behind ``top1_closed_form`` and
+``top_spread_cost`` (``closed_form.py``), which proves that the two formulas give the optimum; the best of
+``odd_candidates`` meets ``odd_lower_bound`` if no rho of ``concentration`` exceeds 1. The tests check these
+placements with the independent checker and against the exact solvers.
 
 Notation: h = k/2. Pod p has edge switches e(p, 0..h-1) and aggregation switches a(p, 0..h-1); core
 group g has cores c(g, 0..h-1), each adjacent to a(p, g) for every pod p.
@@ -47,29 +48,17 @@ def _excursion(ft: FatTree, p: int, e_start: int, e_end: int, length: int) -> li
     e(p, e_end) (the two may be equal: then the path is a cycle through it) that leaves pod p through
     core c(0, 0), crosses another pod and comes back through core c(1, 0).
 
-    Its length is (2u + 1) + 2 + 2r + 2 + (2v + 1) with u + v <= h - 2 switches spent in pod p on each
-    side and 1 <= r <= h - 1 in the other pod."""
+    Its length is (2u + 1) + 2 + 2r + 2 + 1, with u <= h - 2 further edge switches of pod p on the way out and
+    1 <= r <= h - 1 edge switches of the other pod."""
     h = ft.half
-    R = (length - 6) // 2
-    r = min(h - 1, R)
-    rest = R - r
-    if length % 2 or r < 1 or rest > h - 2:
+    r = min(h - 1, (length - 6) // 2)
+    u = (length - 6) // 2 - r
+    if length % 2 or r < 1 or u > h - 2:
         raise ValueError(f"no excursion of length {length} for k = {ft.k}")
-    u, v = min(rest, h - 2), 0
-    v = rest - u
     spare_edges = [e for e in range(h) if e not in (e_start, e_end)]
-    spare_aggs = list(range(2, h))
-    q = (p + 1) % ft.k
-    # pod p, outbound: e_start, then u zigs ending at a(p, 0)
-    out_edges = [e_start, *spare_edges[:u]]
-    out_aggs = [*spare_aggs[:u], 0]
-    # pod p, inbound: a(p, 1), then v zigs ending at e_end
-    in_edges = [*spare_edges[u:u + v], e_end]
-    in_aggs = [1, *spare_aggs[u:u + v]]
-    path = _zig_to_agg(ft, p, out_edges, out_aggs)
-    path += [ft.core_id(0, 0)] + _agg_to_agg_in_pod(ft, q, 0, 1, r) + [ft.core_id(1, 0)]
-    inbound = _zig_to_agg(ft, p, in_edges[::-1], in_aggs[::-1])[::-1]
-    path += inbound
+    path = _zig_to_agg(ft, p, [e_start, *spare_edges[:u]], [*range(2, 2 + u), 0])
+    path += [ft.core_id(0, 0)] + _agg_to_agg_in_pod(ft, (p + 1) % ft.k, 0, 1, r) + [ft.core_id(1, 0)]
+    path += [ft.agg_id(p, 1), ft.edge_id(p, e_end)]
     if e_start == e_end:
         path = path[:-1]  # a cycle: do not list the edge switch twice
     return path
@@ -139,18 +128,12 @@ def top1_construction(ft: FatTree, s: int, t: int, n: int) -> tuple[int, ...]:
 # TOP: chains through the cores
 
 
-def max_core_chain(k: int) -> int:
-    """Largest odd number of switches in ``core_chain``: 2h^2 + 2h - 3."""
-    h = k // 2
-    return 2 * h * h + 2 * h - 3
-
-
 def core_chain(ft: FatTree, m: int, pods: list[int], min_groups: int = 1) -> list[int]:
     """A simple path of m switches (m odd) that starts and ends at core switches.
 
     It walks core group 0, alternating its cores with aggregation switches a(pods[i], 0), then moves
     to group 1 through a(q, 0), e(q, 0), a(q, 1) for a further pod q, and so on. Group g uses t_g
-    cores, so m = 2 sum(t_g) + 2G - 3 for G groups. ``pods`` lists 2h - 2 distinct pods it may use.
+    cores, so m = 2 sum(t_g) + 2G - 3 for G groups. ``pods`` lists at least 2h - 2 distinct pods it may use.
     The last core is in group G - 1 >= min_groups - 1."""
     h = ft.half
     if m % 2 == 0 or m < 1:
@@ -212,8 +195,9 @@ def rack_shares(ft: FatTree, flows: Flows) -> tuple[np.ndarray, np.ndarray]:
 
 
 def concentration(ft: FatTree, flows: Flows) -> dict:
-    """The quantities of Theorem 3: sigma (largest pod share) and rho (largest pod-plus-rack share)
-    for sources and destinations, with the pods and edge switches that attain them."""
+    """The quantities of ``odd_lower_bound``: sigma (largest pod share) and rho (largest sum of a rack's
+    share and its pod's share) for sources and destinations, with the pods and edge switches that
+    attain them."""
     f_src, f_dst = pod_shares(ft, flows)
     r_src, r_dst = rack_shares(ft, flows)
     pod_of_slot = np.repeat(np.arange(ft.k), ft.half)
@@ -227,8 +211,15 @@ def concentration(ft: FatTree, flows: Flows) -> dict:
 
 
 def odd_lower_bound(ft: FatTree, flows: Flows, n: int) -> float:
-    """Theorem 3: for odd n, OPT / Lambda >= n + 5 - 2 max(D_A, D_E), with
-    D_A = (sigma_src + sigma_dst - 1)^+ and D_E = (rho_src - 1)^+ + (rho_dst - 1)^+."""
+    """Lower bound for odd n and any traffic: OPT / Lambda >= n + 5 - 2 max(D_A, D_E), with
+    D_A = (sigma_src + sigma_dst - 1)^+ and D_E = (rho_src - 1)^+ + (rho_dst - 1)^+.
+
+    Per unit of traffic the entry costs 3 at a core switch, 4 - 2f at an aggregation switch and
+    5 - 2f - 2r at an edge switch, where f and r are the shares of its pod and rack; the exit likewise.
+    Both ends on aggregation switches: at least n - 1 hops, so n - 1 + 8 - 2(f_src + f_dst) >= n + 5 - 2 D_A.
+    Both ends on core or edge switches: at least n - 1 hops, so n - 1 + 6 - 2 D_E = n + 5 - 2 D_E.
+    One end of each kind: an odd number of hops, at least n, so at least
+    n + (4 - 2 sigma) + 3 - 2 D_E >= n + 5 - 2 D_E, since sigma <= 1."""
     if n % 2 == 0:
         raise ValueError("odd n only")
     c = concentration(ft, flows)
@@ -238,9 +229,10 @@ def odd_lower_bound(ft: FatTree, flows: Flows, n: int) -> float:
 
 
 def odd_candidates(ft: FatTree, flows: Flows, n: int) -> dict[str, tuple[int, ...]]:
-    """For odd 3 <= n, the placements used in the proof of Theorem 3: core to core; aggregation switch
-    of the busiest source pod to one of the busiest destination pod; and an edge switch with the
-    largest pod-plus-rack source (destination) share at the start (end) with a core at the other end."""
+    """Four placements for odd n >= 3: core to core; aggregation switch of the busiest source pod to one of
+    the busiest destination pod; and an edge switch with the largest pod-plus-rack source (destination)
+    share at the start (end) with a core at the other end. If rho <= 1 on both sides, the cheaper of the
+    first two meets ``odd_lower_bound``. ValueError where ``core_chain`` has no chain of the length needed."""
     if n % 2 == 0 or n < 3:
         raise ValueError("odd n >= 3 only")
     h = ft.half

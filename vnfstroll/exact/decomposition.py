@@ -1,12 +1,12 @@
-"""Exact TOP on unweighted fat-trees by fixing the ingress and egress switches.
+"""Exact TOP on unweighted fat-trees by fixing the ingress and egress switches: for n >= 2
 
-    C(p) = A(p_1) + B(p_n) + Lambda * H_{n-2}(p_1, p_n),
+    min_p C(p) = min over switches u != v of A(u) + B(v) + Lambda * H_{n-2}(u, v),
 
 where H_m(u, v) is the fewest hops from switch u to switch v through m distinct switches other than
 u and v. The paper's Algo. 3 uses the same decomposition with a heuristic inner stroll; here the
 inner stroll is exact. H_m(u, v) depends only on the class of the ordered pair (layer of u, layer of v,
-distance, same pod): 17 classes for k >= 4. ``InnerTable`` solves one pair per class and checks
-other members of the class.
+distance, same pod), because a fat-tree has a symmetry that maps any pair to any other of its class: 17
+classes for k >= 4. ``InnerTable`` solves one pair per class and checks other members of the class.
 """
 
 from __future__ import annotations
@@ -43,9 +43,8 @@ class InnerTable:
         self.classes = [c for c in range(len(labels)) if c != diagonal_class]
 
         rng = np.random.default_rng(seed)
-        values = np.full((len(labels), m_max + 1), np.inf)
+        values = np.zeros((len(labels), m_max + 1))
         self.representatives = {}
-        self.checked_pairs = 0
         for c in self.classes:
             members = np.argwhere(cls == c)
             u, v = (int(x) for x in members[0])
@@ -64,7 +63,6 @@ class InnerTable:
                     got = stroll_search(ft, int(a), int(b), m, counted=self.switch_mask)[0]
                     if got != values[c, m]:
                         raise AssertionError(f"pair ({a},{b}) m={m}: {got} != class value {values[c, m]}")
-                self.checked_pairs += 1
         self.values = values
         self.cls = cls
 
@@ -73,22 +71,10 @@ class InnerTable:
         return len(self.classes)
 
     def matrix(self, m: int) -> np.ndarray:
-        """H_m(u, v) for all ordered switch pairs, with +inf on the diagonal."""
+        """H_m(u, v) for all ordered pairs of different switches (0 on the diagonal, which has no meaning)."""
         if not 0 <= m <= self.m_max:
             raise ValueError(f"m must be in 0..{self.m_max}")
         return self.values[self.cls, m]
-
-    def rows(self):
-        """(class label, representative pair, H_0..H_mmax) for reporting."""
-        ft = self.ft
-        out = []
-        for c in self.classes:
-            u, v = self.representatives[c]
-            label = f"{ft.describe([u])}-{ft.describe([v])} d={int(self.values[c, 0])}"
-            if ft.pod[u] >= 0 and ft.pod[u] == ft.pod[v]:
-                label += " same pod"
-            out.append((label, int((self.cls == c).sum()), [int(x) for x in self.values[c]]))
-        return out
 
 
 def solve_top_decomposition(ft: FatTree, inst: ChainInstance, table: InnerTable) -> Solution:
@@ -97,16 +83,18 @@ def solve_top_decomposition(ft: FatTree, inst: ChainInstance, table: InnerTable)
     if inst.m != S or not np.array_equal(inst.candidates, np.arange(S)):
         raise ValueError("instance candidates must be the fat-tree's switches")
     if inst.node_cost is not None:
-        raise ValueError("the decomposition solves TOP; use the MILP for TOM")
+        raise ValueError("the decomposition solves TOP; use solve_bnb or solve_milp for TOM")
+    if inst.weights is not None and not np.allclose(inst.weights, 1.0):
+        raise ValueError("weighted hops are not supported")
     n = inst.n
     if n == 1:
-        v = int(np.argmin(inst.A + inst.B))
-        placement = (v,)
+        placement = (int(np.argmin(inst.A + inst.B)),)
     else:
         if n - 2 > table.m_max:
             raise ValueError(f"inner table only covers n <= {table.m_max + 2}")
         H = table.matrix(n - 2)
         total = inst.A[:, None] + inst.B[None, :] + inst.total_rate * H
+        np.fill_diagonal(total, np.inf)
         u, v = (int(x) for x in np.unravel_index(np.argmin(total), total.shape))
         length, walk = stroll_search(ft, u, v, n - 2, counted=table.switch_mask)
         if length != H[u, v]:

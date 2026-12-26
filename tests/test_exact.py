@@ -3,17 +3,27 @@ import itertools
 import numpy as np
 import pytest
 
-from vnfstroll import Checker, FatTree, Flows, chain_instance, paper_workload
+from tests.helpers import concentrated_flows, path, random_graph, ring
+from vnfstroll import (Checker, FatTree, Flows, Graph, chain_instance, migration_instance, paper_rates,
+                       paper_workload, weighted_instance)
 from vnfstroll.exact import (
     InnerTable,
+    offline_optimum,
+    place_chain,
+    solve_bnb,
     solve_brute_force,
     solve_milp,
     solve_top_decomposition,
+    stroll_search,
     top1_closed_form,
     top1_lower_bound,
     top1_search,
+    top_formula,
     top_spread_cost,
 )
+from vnfstroll.exact import decomposition, milp as milp_module
+from vnfstroll.heuristics import mpareto
+from vnfstroll.workload import hot_pod_rates
 
 # Cases where the TOP-1 optimum exceeds top1_lower_bound by 2 because the pods are small.
 SMALL_K_EXCEPTIONS = {
@@ -24,21 +34,17 @@ SMALL_K_EXCEPTIONS = {
 }
 
 
-@pytest.mark.parametrize("k", [4, 6, 8])
+@pytest.mark.parametrize("k", [4, 6, 8, 10, 12])
 def test_top1_optimum_is_the_lower_bound_except_on_small_pods(k):
     ft = FatTree(k)
     for pair_type, (s, t) in ft.representative_pairs().items():
         for n in range(1, 14):
             expected = SMALL_K_EXCEPTIONS.get((k, pair_type, n), top1_lower_bound(pair_type, n))
             assert top1_search(ft, s, t, n).cost == expected, (k, pair_type, n)
-
-
-@pytest.mark.parametrize("k", [8, 10, 12])
-def test_top1_closed_form(k):
-    ft = FatTree(k)
-    for pair_type, (s, t) in ft.representative_pairs().items():
-        for n in range(1, 14):
-            assert top1_search(ft, s, t, n).cost == top1_closed_form(k, pair_type, n)
+            if k >= 8:
+                assert top1_closed_form(k, pair_type, n) == expected
+    with pytest.raises(ValueError):
+        top1_closed_form(k, "cross-pod", 2 * k)
 
 
 def test_top1_depends_only_on_pair_type_k4():
@@ -89,10 +95,58 @@ def test_checker_matches_instance_cost():
         assert checker.cost(flows, inst.candidates[idx]) == pytest.approx(inst.cost(idx), rel=1e-12)
 
 
-@pytest.mark.parametrize("k", [4, 6, 8])
+@pytest.mark.parametrize("k", [4, 6])                  # k = 8, 10 and 12: test_theory.py
 def test_inner_table_has_17_classes(k):
     table = InnerTable(FatTree(k), m_max=6, check="all" if k == 4 else "sample")
     assert table.num_classes == 17
+
+
+def test_the_inner_table_notices_a_class_with_two_values(monkeypatch):
+    """With check="all" every pair is compared with its class's first one; here the pair (1, 0) of cores is made to
+    differ from (0, 1)."""
+    def odd(ft, u, v, m, counted):
+        length, walk = stroll_search(ft, u, v, m, counted=counted)
+        return length + 2 * ((u, v) == (1, 0)), walk
+
+    monkeypatch.setattr(decomposition, "stroll_search", odd)
+    InnerTable(FatTree(4), 1, check="none")
+    with pytest.raises(AssertionError, match="class value"):
+        InnerTable(FatTree(4), 1, check="all")
+
+
+def test_stroll_search_against_all_walks():
+    """The fewest hops of an s-t walk through n other nodes, against a breadth-first search over (node, nodes
+    visited)."""
+    rng = np.random.default_rng(8)
+    for graph in (ring(4), ring(5), path(5), *(random_graph(rng, 5, 7) for _ in range(8))):
+        m = graph.num_nodes
+        for s, t in itertools.product(range(m), repeat=2):
+            reach, level, length = {}, {(s, frozenset())}, 0
+            while level:
+                reach.update(dict.fromkeys(level, length))
+                level = {(w, seen | ({w} - {s, t})) for v, seen in level for w in graph.adj[v]} - reach.keys()
+                length += 1
+            for n in range(m - len({s, t}) + 1):
+                least = min(hops for (v, seen), hops in reach.items() if v == t and len(seen) >= n)
+                found, walk = stroll_search(graph, s, t, n)
+                assert found == least == len(walk) - 1 and len(set(walk) - {s, t}) >= n
+
+
+def test_top1_search_needs_ends_that_are_not_candidates():
+    """On a ring with s and t among the candidates, the best placement is on s itself, which no walk counts."""
+    with pytest.raises(ValueError, match="candidates"):
+        top1_search(ring(4), 0, 1, 1)
+
+
+def test_solvers_accept_zero_traffic_and_forbidden_switches():
+    ft = FatTree(4)
+    idle = chain_instance(ft, Flows.single(*ft.hosts[:2], 0.0), 4)
+    assert solve_top_decomposition(ft, idle, InnerTable(ft, m_max=2)).cost == 0.0
+    inst = chain_instance(ft, paper_workload(ft, 10, np.random.default_rng(1)), 2)
+    inst.node_cost = np.zeros((2, inst.m))
+    inst.node_cost[0, solve_brute_force(inst).placement[0]] = np.inf
+    best = solve_brute_force(inst).cost
+    assert solve_milp(inst).cost == pytest.approx(best) and solve_bnb(inst).cost == pytest.approx(best)
 
 
 def test_decomposition_matches_milp_k4():
@@ -113,18 +167,20 @@ def test_decomposition_matches_milp_k8():
     for n in (2, 3, 7, 8):
         inst = chain_instance(ft, flows, n)
         dec = solve_top_decomposition(ft, inst, table)
-        assert dec.cost == pytest.approx(solve_milp(inst).cost, rel=1e-9)
+        assert len(dec.placement) == n and dec.cost == pytest.approx(solve_milp(inst).cost, rel=1e-9)
         assert checker.cost(flows, dec.placement) == pytest.approx(dec.cost, rel=1e-9)
 
 
-def test_top_spread_cost_k8():
-    ft = FatTree(8)
-    table = InnerTable(ft, m_max=11)
-    flows = paper_workload(ft, 500, np.random.default_rng(2))
-    for n in range(1, 14):
-        inst = chain_instance(ft, flows, n)
-        exact = solve_top_decomposition(ft, inst, table).cost / flows.total_rate
-        assert exact == pytest.approx(top_spread_cost(ft, flows, n), rel=1e-12)
+def test_the_top_solvers_place_every_function():
+    for k in (4, 6):
+        ft, rng = FatTree(k), np.random.default_rng(k)
+        table = InnerTable(ft, 6, check="none")
+        for n in range(1, 9):
+            flows = paper_workload(ft, 40, rng)
+            sol = solve_top_decomposition(ft, chain_instance(ft, flows, n), table)
+            assert len(sol.placement) == n and Checker(ft).cost(flows, sol.placement) == pytest.approx(sol.cost)
+            s, t = (int(h) for h in rng.choice(ft.hosts, 2, replace=False))
+            assert len(top1_search(ft, s, t, n).placement) == n
 
 
 def test_top_spread_cost_on_concentrated_traffic():
@@ -149,9 +205,6 @@ def test_top_spread_cost_on_concentrated_traffic():
 
 def test_branch_and_bound_solves_tom_like_the_milp():
     """place_chain with the migration costs of Eq. 8 (per-VNF switch costs) against the MILP."""
-    from vnfstroll import migration_instance, paper_rates
-    from vnfstroll.exact import solve_bnb
-
     for trial in range(24):
         rng = np.random.default_rng(trial)
         ft = FatTree.with_uniform_weights(4, rng) if trial % 2 else FatTree(4)
@@ -169,8 +222,6 @@ def test_branch_and_bound_solves_tom_like_the_milp():
 
 def test_branch_and_bound_honours_forbidden_positions():
     """An infinite per-VNF cost forbids a switch for that VNF only."""
-    from vnfstroll.exact import place_chain
-
     ft = FatTree(4)
     rng = np.random.default_rng(1)
     for _ in range(10):
@@ -183,23 +234,76 @@ def test_branch_and_bound_honours_forbidden_positions():
         assert np.isfinite(cost[np.arange(3), idx]).all()
 
 
+def test_place_chain_is_exact_whatever_its_first_pass_finds():
+    """With a first pass of width 1 the starting bound is poor and only the full search is exact."""
+    rng = np.random.default_rng(5)
+    for _ in range(12):
+        ft = FatTree.with_uniform_weights(4, rng)
+        inst = chain_instance(ft, paper_workload(ft, 6, rng), 4)
+        assert place_chain(inst, beam=1)[0] == pytest.approx(solve_brute_force(inst).cost, rel=1e-9)
+
+
 def test_top_formula_is_the_optimum_k8():
     """min over ends of A(u) + B(v) + Lambda * (parity bound on the chain's length), any traffic."""
-    from vnfstroll.exact import top_formula
-    from vnfstroll.workload import pod_to_pod_workload
-
     ft = FatTree(8)
     dist = ft.distances(ft.candidates)
     table = InnerTable(ft, m_max=11)
     rng = np.random.default_rng(6)
-    for i in range(8):
-        if i % 4 == 0:
-            flows = pod_to_pod_workload(ft, 200, rng, int(rng.integers(8)), int(rng.integers(8)))
-        else:
-            flows = paper_workload(ft, 200, rng, source_pods=None if i % 2 else [int(rng.integers(8))])
+    for _ in range(8):
+        flows = concentrated_flows(ft, rng)
         for n in range(1, 14):
             inst = chain_instance(ft, flows, n, dist)
             assert top_formula(inst)[0] == pytest.approx(solve_top_decomposition(ft, inst, table).cost, rel=1e-12)
+    weighted = FatTree.with_uniform_weights(4, rng)
+    with pytest.raises(ValueError, match="length 1"):
+        top_formula(chain_instance(weighted, paper_workload(weighted, 20, rng), 3))
+
+
+def test_top_solvers_refuse_a_migration_instance():
+    ft = FatTree(4)
+    inst = migration_instance(ft, paper_workload(ft, 10, np.random.default_rng(0)), ft.switches[:2], mu=5.0)
+    with pytest.raises(ValueError, match="TOM"):
+        solve_top_decomposition(ft, inst, InnerTable(ft, 1, check="none"))
+    with pytest.raises(ValueError, match="TOP"):
+        top_formula(inst)
+
+
+def test_a_milp_stopped_early_is_not_called_optimal(monkeypatch):
+    real = milp_module.milp
+
+    def stopped(*args, **options):
+        res = real(*args, **options)
+        res.status = 1                                                   # HiGHS: iteration or time limit
+        return res
+
+    inst = chain_instance(path(5), Flows.single(0, 4), 2)
+    assert solve_milp(inst).optimal
+    monkeypatch.setattr(milp_module, "milp", stopped)
+    assert not solve_milp(inst).optimal
+
+
+def test_an_infeasible_milp_is_not_called_optimal():
+    inst = chain_instance(path(4), Flows.single(0, 3), 2)
+    inst.node_cost = np.array([[np.inf] * 4, [0.0] * 4])                 # the first function may go nowhere
+    sol = solve_milp(inst)
+    assert (sol.cost, sol.placement, sol.optimal) == (np.inf, (), False)
+
+
+def test_solvers_refuse_what_they_cannot_solve():
+    rng = np.random.default_rng(0)
+    ft, weighted = FatTree(4), FatTree.with_uniform_weights(4, rng)
+    flows, table = paper_workload(ft, 10, rng), InnerTable(ft, 1, check="none")
+    fewer = Graph(ft.num_nodes, ft.links, candidates=ft.switches[:-1])
+    for wrong, what in ((lambda: stroll_search(weighted, *weighted.hosts[:2], 1), "unit link weights"),
+                        (lambda: InnerTable(weighted, 1), "unit link weights"),
+                        (lambda: solve_top_decomposition(ft, chain_instance(fewer, flows, 2), table), "switches"),
+                        (lambda: solve_top_decomposition(ft, chain_instance(ft, flows, 4), table), "only covers"),
+                        (lambda: stroll_search(ft, *ft.hosts[:2], 21), "available"),
+                        (lambda: solve_brute_force(chain_instance(ft, flows, 8)), "exceed"),
+                        (lambda: mpareto(ft, chain_instance(ft, flows, 2), (0, 1), (2, 3)), "migration instance"),
+                        (lambda: hot_pod_rates(ft, flows, 0, 1.0), "between 0 and 1")):
+        with pytest.raises(ValueError, match=what):
+            wrong()
 
 
 def _full_offline_program(epochs, start, mu):
@@ -217,12 +321,8 @@ def _full_offline_program(epochs, start, mu):
 def test_offline_optimum_matches_the_full_program_and_the_checker():
     """The coordinate-by-coordinate dynamic program of exact/offline.py against the full one, and its
     sequence of placements re-costed by the independent checker (moves included)."""
-    from vnfstroll import Graph
-    from vnfstroll.exact import offline_optimum
-
     rng = np.random.default_rng(9)
-    ring = Graph(7, [(i, (i + 1) % 7) for i in range(7)])
-    cases = [(FatTree(4), 1), (FatTree(4), 2), (ring, 3)]
+    cases = [(FatTree(4), 1), (FatTree(4), 2), (ring(7), 3)]
     for graph, n in cases:
         chk = Checker(graph)
         dist = graph.distances(graph.candidates)
@@ -242,3 +342,28 @@ def test_offline_optimum_matches_the_full_program_and_the_checker():
                 total += chk.cost(f, cand[list(idx)], previous=previous, mu=mu)
                 previous = cand[list(idx)]
             assert total == pytest.approx(value, rel=1e-9)
+
+
+def test_graph_rejects_self_loops_and_duplicate_links():
+    with pytest.raises(ValueError, match="self-loops"):
+        Graph(3, [(0, 0), (0, 1)])
+    with pytest.raises(ValueError, match="duplicate"):
+        Graph(3, [(0, 1), (1, 0), (1, 2)])
+
+
+def test_invalid_inputs_are_refused():
+    graph, flows = Graph(4, [(0, 1), (1, 2), (2, 3)], candidates=[0, 1, 2]), Flows.single(0, 3)
+    checker = Checker(graph)
+    for wrong in (dict(placement=(1, 1)), dict(placement=(0, 3)), dict(placement=()),
+                  dict(placement=(0, 1), previous=(0,), mu=1.0), dict(placement=(0, 1), weights=[1.0, 1.0]),
+                  dict(placement=(0, 1), weights=[1.0, -1.0, 1.0])):
+        with pytest.raises(ValueError):
+            checker.cost(flows, **wrong)
+    for build in (lambda: chain_instance(graph, flows, 4), lambda: chain_instance(graph, flows, 0),
+                  lambda: weighted_instance(graph, flows, 2, [1.0, 1.0]),
+                  lambda: weighted_instance(graph, flows, 2, [1.0, -1.0, 1.0]),
+                  lambda: Flows([0], [1], [-1.0]), lambda: Flows([0, 1], [1], [1.0]),
+                  lambda: Graph(2, [(0, 1)], [0.0]), lambda: Graph(2, [(0, 2)]),
+                  lambda: Graph(2, [(0, 1)], [1.0, 1.0])):
+        with pytest.raises(ValueError):
+            build()

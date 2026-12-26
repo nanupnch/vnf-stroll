@@ -5,10 +5,10 @@ along a shortest path S_j from p(j) to p'(j). Algo. 5 looks only at the *paralle
 frontier i every VNF has advanced to the i-th switch of its path, or has arrived if its path is
 shorter. It returns the frontier with the smallest migration plus communication cost (Eq. 8).
 
-The paper does not say which shortest path to take when there are several, nor what happens when two
-VNFs of a frontier land on the same switch. Here the path follows SciPy's shortest-path predecessors
-(deterministic), and a frontier that puts two VNFs on one switch is skipped; the first and the last
-frontier, p and p', are always valid.
+The pseudocode leaves two choices open: which shortest path to take when there are several, and what to do
+with a frontier that puts two VNFs on one switch. Here the path follows SciPy's shortest-path predecessors
+(deterministic), and such a frontier is skipped, as is one with a VNF on a node that is not a candidate; the
+first and the last frontier, p and p', are always valid.
 """
 
 from __future__ import annotations
@@ -46,10 +46,11 @@ def mpareto(graph: Graph, inst: ChainInstance, current, target) -> Solution:
         raise ValueError("mpareto needs a migration instance")
     paths = migration_paths(graph, current, target)
     longest = max(len(p) for p in paths)
+    cand_set = set(inst.candidates.tolist())
     best, best_frontier, skipped = np.inf, None, 0
     for i in range(longest):
         frontier = [p[min(i, len(p) - 1)] for p in paths]
-        if len(set(frontier)) < len(frontier):
+        if len(set(frontier)) < len(frontier) or any(v not in cand_set for v in frontier):
             skipped += 1
             continue
         cost = inst.cost(inst.index_of(frontier))

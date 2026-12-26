@@ -9,9 +9,7 @@ import numpy as np
 from .graph import Graph
 
 CORE, AGG, EDGE, HOST = 0, 1, 2, 3
-LAYER_NAMES = {CORE: "core", AGG: "agg", EDGE: "edge", HOST: "host"}
 LAYER_LETTERS = {CORE: "c", AGG: "a", EDGE: "e", HOST: "h"}
-PAIR_TYPES = ("same-rack", "same-pod", "cross-pod")
 
 
 class FatTree(Graph):
@@ -84,7 +82,7 @@ class FatTree(Graph):
     def with_uniform_weights(cls, k: int, rng, mean: float = 1.5, var: float = 0.5) -> FatTree:
         """Fat-tree whose link weights are i.i.d. uniform with the given mean and variance.
 
-        The paper's weighted experiments use link delays with mean 1.5 ms and variance 0.5 ms,
+        The paper's weighted experiments use link delays with mean 1.5 ms and variance 0.5 ms^2,
         i.e. U[1.5 - sqrt(1.5), 1.5 + sqrt(1.5)] = U[0.275, 2.725].
         """
         half_width = math.sqrt(3.0 * var)
@@ -120,15 +118,6 @@ class FatTree(Graph):
     def hosts(self) -> np.ndarray:
         return np.arange(self.num_switches, self.num_nodes)
 
-    def switch_order(self, name: str = "core-agg-edge") -> np.ndarray:
-        """Switch ids layer by layer, e.g. 'core-agg-edge' (the id order) or 'edge-agg-core'."""
-        layers = {"core": CORE, "agg": AGG, "edge": EDGE}
-        parts = name.split("-")
-        if sorted(parts) != sorted(layers):
-            raise ValueError("order must name the three layers, e.g. 'edge-agg-core'")
-        sw = self.switches
-        return np.concatenate([sw[self.layer[sw] == layers[p]] for p in parts])
-
     def pair_type(self, s: int, t: int) -> str:
         """Relation between two hosts: same-host, same-rack, same-pod or cross-pod."""
         if s == t:
@@ -140,8 +129,8 @@ class FatTree(Graph):
         return "cross-pod"
 
     def representative_pairs(self) -> dict[str, tuple[int, int]]:
-        """One ordered host pair of each type: h1 with h2, with the first host of the next rack,
-        and with the first host of the next pod."""
+        """One ordered pair of different hosts per type: h1 with h2, with the first host of the next rack, and
+        with the first host of the next pod (k = 2 has only the last one)."""
         pairs = {}
         if self.half >= 2:
             pairs["same-rack"] = (self.host(1), self.host(2))

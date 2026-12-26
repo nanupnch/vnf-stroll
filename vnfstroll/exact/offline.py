@@ -32,8 +32,9 @@ def placement_table(inst: ChainInstance) -> np.ndarray:
     ``node_cost``); infinite where two VNFs share a switch."""
     n, m = inst.n, inst.m
     table = _along(inst.A, [0], n) + _along(inst.B, [n - 1], n)
+    rates = np.broadcast_to(np.asarray(inst.hop_rates, dtype=float), (max(n - 1, 0),))
     for j in range(n - 1):
-        table = table + inst.total_rate * _along(inst.D, [j, j + 1], n)
+        table = table + rates[j] * _along(inst.D, [j, j + 1], n)
     if inst.node_cost is not None:
         for j in range(n):
             table = table + _along(inst.node_cost[j], [j], n)
@@ -57,9 +58,11 @@ def _move(table: np.ndarray, cost: np.ndarray, axis: int) -> np.ndarray:
 def offline_optimum(epochs: list[ChainInstance], start, mu: float) -> tuple[float, list[tuple[int, ...]]]:
     """Least total cost over the epochs (moving plus Eq. 1 costs) and a sequence of placements that
     attains it, one per epoch, as candidate indices. ``start`` is the placement before the first epoch
-    (candidate indices). All instances must share the candidates and distances of the first."""
+    (candidate indices). All instances must share the candidates and distances of the first. ``mu`` is
+    one moving cost per unit of distance for every function, or an (n,) array of them."""
     n = epochs[0].n
-    move = mu * epochs[0].D
+    mus = np.broadcast_to(np.asarray(mu, dtype=float), (n,))
+    moves = [mus[j] * epochs[0].D for j in range(n)]
     tables: dict[int, np.ndarray] = {}
 
     def cost_of(inst: ChainInstance) -> np.ndarray:
@@ -68,18 +71,18 @@ def offline_optimum(epochs: list[ChainInstance], start, mu: float) -> tuple[floa
         return tables[id(inst)]
 
     start = [int(x) for x in start]
-    value = sum(_along(move[start[j]], [j], n) for j in range(n)) + cost_of(epochs[0])
+    value = sum(_along(moves[j][start[j]], [j], n) for j in range(n)) + cost_of(epochs[0])
     values = [value]
     for inst in epochs[1:]:
         for j in range(n):
-            value = _move(value, move, j)
+            value = _move(value, moves[j], j)
         value = value + cost_of(inst)
         values.append(value)
     # Walk back: the placement before p is the one from which p is reached most cheaply.
     p = np.unravel_index(int(np.argmin(values[-1])), values[-1].shape)
     path = [tuple(int(x) for x in p)]
     for value in reversed(values[:-1]):
-        reach = value + sum(_along(move[:, p[j]], [j], n) for j in range(n))
+        reach = value + sum(_along(moves[j][:, p[j]], [j], n) for j in range(n))
         p = np.unravel_index(int(np.argmin(reach)), reach.shape)
         path.append(tuple(int(x) for x in p))
     path.reverse()

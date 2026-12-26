@@ -1,4 +1,4 @@
-"""Undirected graphs with non-negative link weights."""
+"""Undirected graphs with positive link weights."""
 
 from __future__ import annotations
 
@@ -27,6 +27,12 @@ class Graph:
             raise ValueError("link weights must be positive")
         if (links < 0).any() or (links >= num_nodes).any():
             raise ValueError("link endpoint out of range")
+        if len(links) > 0:
+            if (links[:, 0] == links[:, 1]).any():
+                raise ValueError("self-loops are not allowed")
+            edges = np.sort(links, axis=1)
+            if len(np.unique(edges, axis=0)) != len(edges):
+                raise ValueError("duplicate links are not allowed")
 
         self.num_nodes = int(num_nodes)
         self.links = links

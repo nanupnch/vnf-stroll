@@ -21,7 +21,7 @@ def solve_brute_force(inst: ChainInstance, max_placements: int = 3_000_000) -> S
     P = P.reshape(count, n)
     cost = inst.A[P[:, 0]] + inst.B[P[:, -1]]
     for j in range(n - 1):
-        cost = cost + inst.total_rate * inst.D[P[:, j], P[:, j + 1]]
+        cost = cost + np.broadcast_to(inst.hop_rates, (inst.n - 1,))[j] * inst.D[P[:, j], P[:, j + 1]]
     if inst.node_cost is not None:
         for j in range(n):
             cost = cost + inst.node_cost[j, P[:, j]]

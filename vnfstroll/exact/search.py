@@ -1,8 +1,9 @@
 """Exact n-stroll search on unweighted graphs.
 
-The minimum cost of an s-t walk that visits at least n distinct candidate nodes equals the TOP-1
-optimum: a placement's cost is the length of the walk that joins its switches by shortest paths,
-and the first n distinct switches of any walk give a placement that costs no more than the walk.
+For s and t that are not candidates themselves (hosts), the least length of an s-t walk that visits at
+least n distinct candidates equals the TOP-1 optimum: a placement's cost is the length of the walk that
+joins its switches by shortest paths, and the first n distinct switches of any walk give a placement that
+costs no more than the walk.
 """
 
 from __future__ import annotations
@@ -23,9 +24,10 @@ def stroll_search(graph: Graph, s: int, t: int, n: int, counted=None, max_expans
     """Fewest hops of an s-t walk that visits at least ``n`` distinct counted nodes other than s and t.
 
     Iterative deepening on the walk length L, starting from max(d(s,t), n+1) (rounded up to the parity
-    of d(s,t) on bipartite graphs); each L is searched exhaustively by depth-first search with two
-    valid prunings: the walk must still be able to reach t, and enough steps must remain to collect
-    the missing nodes. ``counted`` is a boolean mask (default: the graph's candidates).
+    of d(s,t) on bipartite graphs); each L is searched exhaustively by depth-first search with three
+    valid prunings: the walk must still be able to reach t, enough steps must remain to collect the
+    missing nodes, and a leaf that does not count is entered only as the walk's end. ``counted`` is a
+    boolean mask (default: the graph's candidates).
     Returns (L, walk) with walk = [s, ..., t].
     """
     if not graph.unweighted:
@@ -111,11 +113,13 @@ def first_distinct(walk, counted, n: int, exclude=()) -> list[int]:
 
 
 def top1_search(graph: Graph, s: int, t: int, n: int) -> Solution:
-    """Exact TOP-1 on an unweighted graph for a unit-rate flow; the cost is in hops."""
+    """Exact TOP-1 on an unweighted graph for a unit-rate flow between two non-candidates; the cost is in hops."""
     start = time.perf_counter()
-    length, walk = stroll_search(graph, s, t, n)
     mask = np.zeros(graph.num_nodes, dtype=bool)
     mask[graph.candidates] = True
+    if mask[s] or mask[t]:
+        raise ValueError("s and t must not be candidates: a walk's ends do not count as visits")
+    length, walk = stroll_search(graph, s, t, n)
     placement = first_distinct(walk[1:-1], mask, n, exclude=(s, t))
     return Solution(
         cost=float(length),
