@@ -1,9 +1,12 @@
 [project]
 name = "vnfstroll"
 version = "0.1.0"
-description = "Exact solvers for placing and migrating one VNF chain in fat-tree data centers"
-requires-python = ">=3.11"
+description = "Exact solvers, competitive online algorithms, and worst-case game analysis for VNF chain placement and migration"
+requires-python = ">=3.12"
 dependencies = ["numpy", "scipy"]
+
+[tool.setuptools]
+packages = ["vnfstroll", "vnfstroll.exact", "vnfstroll.heuristics"]
 
 [tool.pytest.ini_options]
 pythonpath = ["."]
