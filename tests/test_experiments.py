@@ -11,9 +11,10 @@ import pytest
 from experiments import (r3_tom, r11_migration, r13_offline, r14_heavy_page, r18_online, r19_predictions, r20_baselines,
                          r21_hotspot_forecast, r22_guard_margin, r23_wan, r24_diagnostics, r25_weighted, r26_game,
                          r27_milan, r28_backbone, r29_surge, r30_phase_game, r31_heavy, r32_lazy, r33_chain_game,
-                         r34_potential, r35_split)
+                         r34_potential, r35_split, r36_live, r37_teams, r38_prototype, r39_load)
 from experiments.common import DATA, select
 from experiments.forecasts import forecast_rows
+from experiments.live_demand import LIVE, SITES, round_trips
 from experiments.measured import backbone_report
 from experiments.scenarios import (adversary_rows, best_fixed, fixed_rows, grid_run, normalized,
                                    weighted_traffic)
@@ -25,6 +26,9 @@ from vnfstroll.reduction import path_shape_table
 
 needs_data = pytest.mark.skipif(not all((DATA / name).is_file() for name in ("milan-week.npz", "sndlib/geant.npz")),
                                 reason="the public traffic data are not in data/")
+needs_live = pytest.mark.skipif(not all((LIVE / name).is_file() for name in ("chat_hours.json", "rtt.csv",
+                                                                             "teams.jsonl")),
+                                reason="the logs of live sessions are not in data/live/")
 
 
 def _table(text: str) -> None:
@@ -194,3 +198,63 @@ def test_r27_r28_r29():
                  met / actual.sum()],
                 abs=1e-4)
         _table(backbone_report(rows, module.POLICIES))
+
+
+@needs_live
+def test_r36():
+    jobs = [("strangers, 4", r36_live.PLAIN, ["pause 0.5", "fixed 100"]),
+            ("friends, 50% in one home, 4", "nine sites, full rent gaps", ["pause 0.5", "fixed 100"])]
+    rows = [r for scenario, variant, prices in jobs for r in r36_live.one_run("A", 0, scenario, variant, prices)]
+    for scenario, variant, prices in jobs:
+        for price in prices:
+            part = select(rows, scenario=scenario, variant=variant, price=price)
+            total = {r["rule"]: r["total"] for r in part}
+            assert all(total["optimum"] <= x + 1e-6 for rule, x in total.items() if "breaks" not in rule)
+            assert all(r["moving"] == 0 for r in part if r["rule"] in r36_live.STATIC)
+            assert all(r["total"] == pytest.approx(r["serving"] + r["moving"]) for r in part)
+    assert (select(rows, rule="follow", price="pause 0.5", scenario="strangers, 4")[0]["serving"]
+            < select(rows, rule="lazy", price="pause 0.5", scenario="strangers, 4")[0]["serving"])
+    _table(r36_live.report(rows, 1, "A"))
+
+
+@needs_live
+def test_r37():
+    projects = r37_teams.chosen(round_trips()[0])
+    spread = [p for p in projects if p[1] == r37_teams.SPREAD]
+    assert spread and all(top <= 0.6 for *_, top in spread)
+    rows = r37_teams.one_team(spread[0][0], spread[0][1], projects[0][0], "as measured", ["pause 0.5"])
+    total = {r["rule"]: r["total"] for r in rows}
+    assert min(total, key=total.get) == "optimum"
+    _table(r37_teams.report(rows))
+
+
+@needs_live
+def test_r38():
+    rows = r38_prototype.cost_of_moves((40,), 1)
+    assert all(r["same_bits"] and r["same_words"] for r in rows if r["way"] != "recompute")
+    assert all(r["difference"] < 1e-3 for r in rows)
+    project = next(name for name, group, _ in r37_teams.chosen(round_trips()[0]) if group == r37_teams.SPREAD)
+    rows += r38_prototype.working_day(project, 20, 100.0)
+    assert all(r["measured"] >= r["round_trip"] + r["computing"] > 0 for r in select(rows, part="day"))
+    _table(r38_prototype.report(rows))
+
+
+@needs_live
+def test_r39():
+    names, near, D = r39_load.metric()
+    assert np.allclose(D, D.T) and (D[:, None] <= D[:, :, None] + D[None] + 1e-9).all() and not D.diagonal().any()
+    assert np.allclose(near[[names.index(x) for x in SITES]], D)
+    rng = np.random.default_rng(3)
+    blocks, cost = np.array([1, 2, 1]), rng.uniform(0, 9, (3, 4, 5))
+    xy = rng.random((5, 2))
+    near = 8 * np.abs(xy[:, None] - xy[None]).sum(-1)
+    ahead = blocks, np.stack([cost[:, :1].repeat(3, axis=1)[t] for t in range(3)])
+    path = r39_load.planned(ahead, near, 0.0, 0)                           # free moves: the best site of the step
+    assert path == [(int(x),) for x in cost[:, 0].argmin(axis=1)]
+    assert r39_load.planned(ahead, near, 1e6, 2) == [(2,)] * 3             # moves too dear: none
+    rows = r39_load.one_group("A", 0, "friends, two homes, 2")
+    for size in r39_load.SIZES:
+        total = {r["rule"]: r["total"] for r in select(rows, price=size)}
+        assert all(total["optimum"] <= x + 1e-6 for x in total.values())
+        assert total["best site, hindsight"] <= total["first user's site"] + 1e-6
+    _table(r39_load.report(rows))
