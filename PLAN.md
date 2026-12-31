@@ -8,9 +8,10 @@ from
 > doi:10.1109/IPDPS53621.2022.00094.
 
 The paper is used for its problem definitions and printed algorithms. All results here are our own, measured against
-exact optima (for several chains, Section 5.9, against lower bounds). Theorems 1 to 5 are stated and proved in the
-docstring of `vnfstroll/bounds.py`, the reduction of Step 2 in this file and `vnfstroll/reduction.py`. This file
-says what they mean, what was measured (Section 5) and how to repeat it (Section 6).
+exact optima (for several chains, Section 5.10, against lower bounds). Theorems 1 to 5 are stated and proved in the
+docstring of `vnfstroll/bounds.py`, statements (A) to (C) on live sessions in that of `vnfstroll/live.py`, the
+reduction of Step 2 in this file and `vnfstroll/reduction.py`. This file says what they mean, what was measured
+(Section 5) and how to repeat it (Section 6).
 
 ## 1. The problem
 
@@ -45,7 +46,7 @@ Terms used below:
 - **Detour (R28, R29):** a run's cost, moves included, above the part that no placement avoids: every flow on its
   shortest path, at the chain's smallest volume. In R27 the detour is the whole cost, as the traffic returns to its
   site.
-- **R1 to R35:** the numbered results of Section 5. *Fat-tree* (k pods; k = 8, with 80 switches and 128 hosts,
+- **R1 to R39:** the numbered results of Section 5. *Fat-tree* (k pods; k = 8, with 80 switches and 128 hosts,
   unless another k is given), *grid* (8 × 8) and *WAN* (59 nodes: six clusters of six and the paths that join them)
   are its synthetic networks.
 - **Phase TOM**, the **lazy rule**, the **page lift** and **split lift** are online rules, defined in Step 3.2, as
@@ -75,6 +76,8 @@ Terms used below:
 | 2026-12-05 | Next work, in order: the surge chain without hindsight (R29), a tighter constant for phase TOM (R30), and chains with a heavy interior (Theorem 4, R31); then the lazy rule's worst case (R32), exact worst cases on longer graphs (R33), where the proof loses (R34), and the light hop left open by Theorems 2 and 4 (Theorem 5, R35). |
 | 2026-12-18 | The KV-cache question is open again as a search for a setting where moving pays (for example, many requests shifting to a new location); the 2026-12-03 fit check still stands for serving inside one datacenter. Next: read the existing KV-cache migration papers. |
 | 2026-12-23 | Audit before any new research: every file, proof, experiment and number re-checked, statements corrected to what is proven or measured, code and documents consolidated. The data and the earlier material move into the working folder, outside version control. |
+| 2026-12-26 | The search for a KV-cache setting is done broadly and with experiments on measured demand; the setting that comes out must be defended against objections, and the text must say where it fails (Step 5, R36 to R39). |
+| 2026-12-30 | A README gives the short way in; this file stays the full record. R36 to R39 were run again from the final code: R36, R37 and R39 gave the same numbers, R38's times changed by about 3% or less per entry of its first table and by about 1 ms per request. |
 
 ## 3. Plan
 
@@ -348,8 +351,8 @@ single-chain migration baselines.
   pipelines, geo-distributed microservices) and, with weighted hops, for retrieval pipelines, whose moves are dear
   when the index is large (below). KV-cache replication and eviction under memory limits (n = 1, cf. Gao et al.) is
   a different problem.
-- **Open since 2026-12-18:** a KV-cache setting where moving pays, for example many requests that shift to a
-  new location. Two estimates for geo-distributed serving, on assumptions and without a trace:
+- **Byte counts across sites (2026-12-18).** Two estimates for geo-distributed serving, on assumptions and without a
+  trace:
   - A shared prefix's KV cache (2.0 GB, as above) at one of several sites: a move is worth about 2 × 10⁵
     requests, so within a 3-hour shift in demand it repays only for a prefix that serves about 18 requests per
     second or more, 2.7 times the whole tool-and-agent trace's rate. Across sites the cost of a request is mostly
@@ -380,6 +383,97 @@ single-chain migration baselines.
     15 times the mean one. (On one given network of small diameter even never moving has a constant ratio, Step 1.)
     What speaks for the rules there is what they cost in the runs, not the theorems.
   - The traffic is measured; the chain, its volumes and the price of a move are assumed.
+- **Which KV cache should follow its users? (search of 2026-12-25 and 26)** Moving a cache costs at most what reading
+  its history again costs, and it can be copied ahead while the old site still answers. So the question is rarely
+  whether a move is affordable. It is whether distance matters to the service, and for how long. A move pays only if
+  four conditions hold together:
+  1. *Crossings:* the users' distance is crossed so often that the round trip is a large share of the response time.
+  2. *Exclusive state:* the cache is read and extended at every step, so copies at several sites do not help.
+  3. *One copy,* by nature or because a second one costs too much.
+  4. *A lasting shift:* the users' place changes, and stays changed for longer than a move takes to pay back.
+
+  | Setting | Fails at | Why |
+  |---|---|---|
+  | Chat or coding agent, one user | 1, 4 | one round trip per streamed answer or model call, and the user stays in one place (half of the coding sessions in arXiv 2608.00101 last under 4 minutes) |
+  | A prefix shared by many requests whose origins follow the sun | 1, 2, 3 | it is only read: a copy at each of 15 sites cuts the mean round trip of a whole chat log from 95–105 ms to 2, while one copy that is at the best site of every hour, moved for free in hindsight, leaves 80–91 (R36) |
+  | Stages, or prefill and decode, in one datacenter | 1, 4 | the byte counts above |
+  | One model split by layers over the wide area, its first and last layers at the user | 4 | a true chain, and the network is 64% of a step over an 80 ms path (arXiv 2602.16760). But the user stays in one place, the next session can open on a better chain, and sampling next to the last stage takes the user out of the loop, which saves more than a move |
+  | The answer to a phone that changes cells | 1 | the next cell is one backhaul hop away, milliseconds; a prepared move interrupts for 0.15 to 0.3 s (arXiv 2608.16477), and the radio network decides when and where |
+  | Sessions held by satellites | 1 | the motion is real but known in advance, and about 5 ms per turn are at stake (from the constants of arXiv 2611.40049) |
+  | **One live session that several people on different continents share** | – | below |
+
+- **The case: one live session that a few people on different continents share.** A model generates picture or speech
+  step by step and answers everyone present: a generated game world, or a speech model that listens to a group and
+  talks with it. Its attention cache exists once. Every person's action or voice enters the next step, so everyone's
+  distance counts, and people come and go by their own clocks.
+  - *Systems.* The one public system we found in which several people share one model's cache is MIRA (arXiv 2607.05352,
+    demo at mira-wm.com): 5 billion parameters, four players, one accelerator, 20 frames a second. Such a cache holds
+    0.2 to 0.8 GB for MIRA's window of two seconds (computed from the paper's tables), 1.7 GB for a one-player world
+    model, of which 71–78% change at every step (WorldMove, arXiv 2607.10389), and 3.5 to 10 GB after 20 minutes of
+    speech (DuplexKV, arXiv 2612.29415).
+  - *Practice.* Such sessions open next to the first person and stay there. Cloudflare's Durable Objects are created
+    near the first request and do not move afterwards (documentation of June 2026). Microsoft's Switchboard places a
+    call by its first participant and corrects the choice at most once, within minutes (SIGCOMM 2023). Live accelerator
+    sessions are moved in production, 9,927 on one day in one service, but for load, maintenance and failures, not
+    for distance (DHSched, arXiv 2609.26363).
+  - *Spread groups exist.* 30% of the meetings in Microsoft 365 span several time zones (Work Trend Index, June 2025;
+    neighbouring zones count); 11 of the 48 software projects of R37 have at most 60% of their working time in one
+    part of the world.
+  - *The chain is one block.* Mixer, model stages and decoder sit in one region, as spreading them over regions would
+    add a crossing to every step. So n = 1, and the classical problem behind the case is page migration.
+- **Two costs of that session, two kinds of guarantee.**
+  - *Network load,* traffic times distance, is Eq. 1 with n = 1 and half of the users' traffic at each end; a move costs
+    the size of the state times the distance. What is proven for TOM applies as it stands: no deterministic rule can
+    guarantee less than 3 (Theorem 1), and phase TOM guarantees 5.83 when a decision covers little traffic compared
+    with a move (Theorem 2).
+  - *Delay.* A pause, or a second accelerator while the model loads, costs the same however far the state moves. So
+    the constants of Theorems 2, 4 and 5 do not apply. `vnfstroll/live.py` proves for chains of any length: (A) the
+    lazy rule costs at most 2R − 1 times the optimum and never moving at most R times, if in every step the worst
+    placement costs at most R times the best; (B) with a constant price, phases that count losses have a ratio that
+    is logarithmic in the spread of the distances, within one busy period (for n = 1 the bound known for server
+    migration); (C) a *spending limit*: a rule that follows another one only while its own cost stays within
+    (1 + ε) times that of a third, plus an allowance, never costs more than that.
+  - *The rule that comes out* is a **plan with a spending limit**. Before every step it computes the optimum of a
+    one-day forecast and makes its first move. The forecast knows last week's log and who is present: how much longer
+    people stay who have stayed as long, and who usually comes at this hour. It also chooses where a session opens. The
+    limit keeps the cost within 5% of today's practice plus a fixed allowance, however wrong the forecast is.
+- **What R36 to R39 show** (Section 5.9).
+  - *Moves that cost next to nothing* (the cache is copied ahead to a ready accelerator, a pause of 3 s): in the
+    simulated groups a person's mean round trip falls by 13 to 49 ms against today's practice, except where nearly
+    everybody lives in one place (0 to 27). Part of that needs no move, only a better place to open: moving itself
+    brings 14 to 35 ms for strangers, 4 to 30 for friends with up to 75% in one home, 0 to 5 with 90%. In the 11
+    measured projects that are spread over the world it falls from 21 to 12 ms, in the 37 others from 7 to 4. Any
+    rule that follows the users does this; the lazy rule is within 1 ms of the plan.
+  - *Dear moves* (five minutes without an answer, or half an hour of a second accelerator): simple rules turn a gain
+    into a loss, the lazy rule in 11 and 18 of the 21 scenarios. The plan keeps a third of what is possible at five
+    minutes and nothing at half an hour, and is never far from the best rule: at most 1 ms in any scenario at any
+    price, 5 with the spending limit.
+  - *Network load,* with a state as large as 22 minutes of one user's stream (1.65 GB at 10 Mbit/s): 23–37% less than
+    staying at the first user's site in the simulated groups and 54% less for the spread projects; against the best
+    single site, known only in hindsight, 3–27% and 38% less. With a state worth days of traffic, as for speech, nobody
+    should move it for the sake of the load.
+  - *A prototype* (R38) moves a real cache between processes with measured delays between them: the answers after a copy
+    are the same to the bit, copying ahead stops the session for 0.05 s whatever the size of the cache, and over
+    twelve hours of the busiest project the time per request is the round trip plus the computing, within 0.3 ms.
+- **Objections, and what is left of the case.**
+
+  | Objection | Answer |
+  |---|---|
+  | Choose the right site at the start and never move. | Opening where a forecast says closes a third of the gap between today's practice and the optimum in the simulated groups and none of it in the measured projects; correcting the first choice once, after five minutes, closes 2% and none. Moving closes nearly all of the rest if moves are cheap. |
+  | Keep a copy at every site. | Every step writes the cache, so the copies would have to agree at every step, which takes the round trip that they should save. |
+  | Rebuild the cache instead of moving it. | Possible where the window is short (MIRA's two seconds are under 1 MB of encoded frames). That is a cheap move, the case in which moving pays most. A rebuilt cache differs in the last bits (R38). |
+  | Keep the shared state small and render each person's picture next to them. | The strongest objection. Odyssey's Agora-2 and research systems (Khora, WorldCast) do so, and then no shared cache has to follow anyone. The case stands only for a model that generates one joint world or voice. |
+  | Predict the input to hide the delay. | It works for a user's own input (920 to 452 ms in arXiv 2612.38546) and lowers what a millisecond is worth. |
+  | Move only in natural breaks. | True where there are any: with a free move every 15 minutes, moving only then is within 4 ms of the optimum on average. The method then chooses the site at each break. |
+  | Accelerators cost more in some regions than distance matters. | With the full gaps of on-demand prices the limited plan saves 7 to 8 ms over the best rule that never moves, with equal prices 8 to 20 (two scenarios). |
+  | The gain is small. | In delay, yes: 10 to 30 ms are one to three points of 100 in experience, if 100 ms cost 11% as measured in one game (Xu et al. 2022). In network load it is not. |
+
+- **What is not shown.** There is no public log of such sessions: R36 draws its users from a chat log's hours and
+  countries, R37 takes them from commits. We found no system that moves a live session's cache between regions because
+  its users moved, and none in which people join a running joint world. Public world models end a session after one
+  to five minutes today (WorldMove). Delay is priced by a straight line through measurements up to 100 ms. Cloud
+  customers pay for traffic between regions by the byte, not by distance, so the load measure matters to those who run
+  the network. The case is a plausible use with one public demo, not today's practice.
 
 **Work items so far**
 
@@ -395,6 +489,7 @@ single-chain migration baselines.
 | 8 | Tighter constants, heavy interiors, light hops | Theorem 2's present constants, Theorems 4 and 5 | R30, R31, R35 |
 | 9 | Worst cases | the lazy rule has no constant ratio; phase TOM's lies between 5 and 9 at β = 1, for n ≥ 2 and short intervals | R30, R32–R34 |
 | 10 | Audit (2026-12-23) | statements, code, tests and numbers of this file re-checked | all |
+| 11 | A KV cache that should follow its users | one live session shared by a few people on different continents; Theorem 2 covers its network load, statements (A) to (C) its delay; plausible, not today's practice | Step 5, R36–R39 |
 
 **Open questions**
 - The best deterministic ratio on graphs of unit links. Against traffic at the ends of a path it approaches
@@ -419,14 +514,18 @@ single-chain migration baselines.
   at the exit strictly more). Open in general: any other heavy end; two of them, as in (1, ε, ε, 1); and a light hop
   between a lighter end and a heavier one, as in (ε², ε, 1, 1).
 - A guard margin γ that adapts to the costs seen, with a proof.
-- A KV-cache setting where moving pays (Step 5).
+- Live sessions (Step 5): a log of where the participants of real shared sessions are; the best ratio when the price of
+  a move depends on who is present and not on the distance; a rule with a guarantee against the optimum that also
+  keeps the plan's savings when moves are dear.
 - Link capacities. Eq. 1 assumes enough bandwidth, while on the fat-tree with spread traffic the optimal chain's
   busiest link carries 1.13 Λ (R9, k = 8, n = 3 to 9). Which of the guarantees survive when links are limited?
 
 ## 4. Literature
 
 Searches of 2026-11-20/21, refreshed on 2026-12-05 and 2026-12-24: several hundred papers screened, about 20
-core papers read in full, every record below checked against its publisher's entry in the last pass.
+core papers read in full, every record below checked against its publisher's entry in the last pass. The search for a
+KV-cache setting (2026-12-25 and 26) added the items marked "live sessions"; of those papers the relevant parts were
+read, not always the whole.
 
 **In short.** Moving one object to follow changing demand (page migration) is well understood. Moving several
 independent objects is studied. We found no paper that moves a chain of functions which must stay close together
@@ -494,6 +593,9 @@ n ≥ 2 and short intervals is open.
   poses when it is unknown how long a shift in demand will last.
 - Prediction windows with switching costs: averaging fixed horizon control (Lin, Liu, Wierman and Andrew, IGCC 2012;
   with noisy predictions, Chen, Agarwal, Wierman, Barman and Andrew, SIGMETRICS 2015).
+- An expert as a safety net: a learned policy kept at every step within a chosen factor of an expert's cost, for online
+  optimization with memory costs (Li, Yang and Ren, INFOCOM 2023, arXiv 2305.00677). Statement (C) of
+  `vnfstroll/live.py` does this for placements with priced moves and an additive allowance.
 - Related: convex body and function chasing with advice (Christianson, Handina and Wierman, COLT 2022), smoothed
   online optimization with unreliable predictions (Rutten et al., POMACS 2023), rent-or-buy with experts
   (Gollapudi and Panigrahi, ICML 2019), caching with predictions (Lykouris and Vassilvitskii, ICML 2018).
@@ -529,8 +631,19 @@ ordered chain with traffic-weighted path cost and a competitive ratio for its mo
   2608.16477; arXiv 2603.28018 and 2612.33777); model replicas on leases that can be recalled
   (Sublet, arXiv 2612.32187); blocks of one model on servers across the Internet
   (Sun, He, Ji and Parag, arXiv 2512.21884).
+- Live sessions, world models: MIRA (arXiv 2607.05352), one model for four players; WorldMove (arXiv 2607.10389), moves
+  the cache of a running one-player world between accelerators of one node, bit for bit, and says when a move is in
+  time, not when it is worth making; WorldKV (arXiv 2605.22718), a persistent memory of 3.4 GB per chunk; shared
+  worlds with a small explicit state and one renderer per person: Khora, MASS, WorldCast (arXiv 2610.12412) and
+  Odyssey's Agora-2; hiding delay by predicted input (arXiv 2612.38546; Reflex, arXiv 2612.05223).
+- Live sessions, speech and avatars: DuplexKV (arXiv 2612.29415), the growth of a speech session's cache; TurboServe
+  (arXiv 2606.19271) and DHSched (arXiv 2609.26363), moves between accelerators for load, price, maintenance and
+  failures.
+- Live sessions, placement by participants: Switchboard for conference calls (Bothra et al., SIGCOMM 2023); game servers
+  whose players' centre moves over the day (Feng and Feng, NetGames 2003); Akkio, small data shards that follow their
+  accesses between datacenters (Annamalai et al., OSDI 2018).
 - We found no paper that applies page migration or metrical task systems to the placement of KV caches or pipeline
-  stages.
+  stages, and no worst-case guarantee for moving one exclusive cache because its users moved.
 - Public request traces: the Azure LLM inference traces (released with Splitwise), BurstGPT (2024), and the Mooncake
   trace, which records hashes of shared prefix blocks.
 
@@ -584,6 +697,10 @@ each entry; its full tables go to `results/`. R1 to R2c, R15 and R16 are closed 
    overflow above a level set from earlier traffic does, mostly if moves are cheap: a little in the city, more on
    the European backbone GEANT, most on the US backbone Abilene. Moves that cheap (nρ < 1) are outside item 2's
    range, so the proven ratios are weak there (Step 5). The chain, its volumes and the price of a move are assumed.
+8. A live model session that a few people on different continents share has a KV cache worth moving. In delay, moving
+   pays if a move takes seconds, and then every rule that follows the users will do; if it takes minutes only a plan
+   from last week's log gains, and little. In network load, item 2's guarantee holds, and the plan needs a quarter to a
+   half less than the first user's site. For chat, shared prefixes and split models moving does not pay (Step 5).
 
 ### 5.1 One epoch
 
@@ -1034,7 +1151,138 @@ percentiles. Guarded, both fall back on phase TOM.
     (3% of the traffic at level 90, 9% in R29), moving pays only when it is cheap: best fixed 3.1, 2.9 and 5.5%,
     lazy 1.7, 3.7 and 8.3%, ahead at every level at ρ = 0.03 and behind at every level at ρ = 3.
 
-### 5.9 Archived results
+### 5.9 Live sessions that several people share
+
+No public log says where the participants of such sessions are. R36 draws them from the hours and countries of a public
+chat log, R37 takes them from the working hours of public software projects; the round trips between 15 regions of one
+cloud are measured. One step is a minute (R37: five). Everyone present pays the round trip to the session's site; a
+result is the mean over all user-minutes in ms, the moves included. The price of a move is counted in units of 100 ms of
+delay for one user for one minute: *pause b* costs b units for every user present, *fixed g* costs g units in all, and
+nothing if nobody is there. If 100 ms take 11% off the experience (Xu et al. 2022, one game, measured up to 100 ms), a
+silence of 0.3 s, 3 s, 30 s and 5 minutes is about pause 0.05, 0.5, 5 and 45; if a user-hour is worth $2, a second
+accelerator at $7 an hour for 18 s, 3 and 31 minutes is about fixed 10, 100 and 1000.
+
+*Today* is the rule "next to the first person of every busy period, then stay"; *corrected once* moves the session after
+its first five minutes to the best site for those minutes. *Planned opening* lets the forecast choose where to open and
+then stays. *Follow* sits at the last minute's best site, *payback* moves if some number of minutes like the last one
+would repay the move (the number is tuned on the time before), *Follower* is the rule of Schneider and Schmid (2013),
+*loss phases* the rule of statement (B), the *plan* and its spending limit are those of Step 5. Whatever a rule knows in
+advance comes from the week (R37: the 8 weeks) before the time that is judged. The optimum is exact.
+
+- **R36, simulated groups** (`r36_live`). 21 scenarios: *strangers* who join an open world, 1 to 64 present on average
+  and staying for 15 minutes, with the log's mix of places in every hour; and groups of *friends*, four times as many
+  members as are present on average (1, 2 or 4), staying for an hour, who live in two regions or of whom 0, 50, 75 or
+  90% live in one and the others anywhere, each with the daily rhythm of their own place. Two fortnights of the log,
+  ten draws of the users each; the second week is judged. So there are two independent demand patterns. In ms above
+  the optimum, the mean over the scenarios (the worst scenario); in the last column the most that a rule loses in any
+  scenario at any price against the best online rule there:
+
+  | rule | pause 0.05 | pause 0.5 | pause 5 | pause 45 | fixed 10 | fixed 100 | fixed 1000 | largest loss |
+  |---|---|---|---|---|---|---|---|---|
+  | best site, hindsight | 23.5 (62) | 22.8 (60) | 20.4 (55) | 15.5 (44) | 20.7 (53) | 15.4 (43) | 11.8 (42) | |
+  | today | 29.2 (53) | 28.5 (51) | 26.1 (49) | 21.1 (47) | 26.4 (49) | 21.1 (47) | 17.5 (46) | 52 |
+  | today, corrected once | 28.5 (51) | 27.8 (49) | 25.5 (48) | 21.1 (46) | 25.8 (48) | 21.1 (46) | 23.6 (86) | 67 |
+  | planned opening | 19.4 (38) | 18.7 (37) | 16.3 (31) | 11.4 (23) | 16.6 (29) | 11.3 (24) | 7.7 (19) | 37 |
+  | follow | 0.5 (2) | 2.0 (7) | 21.8 (78) | 213.9 (743) | 9.0 (35) | 107.6 (411) | 1143.2 (4285) | 4269 |
+  | payback, tuned | 0.5 (2) | 0.9 (3) | 3.5 (12) | 12.8 (34) | 2.2 (9) | 10.1 (20) | 14.5 (28) | 23 |
+  | Follower | 0.5 (2) | 2.1 (7) | 10.9 (30) | 26.5 (63) | 6.9 (21) | 20.4 (51) | 26.7 (68) | 60 |
+  | loss phases | 15.1 (41) | 13.4 (35) | 10.6 (23) | 12.9 (27) | 11.6 (26) | 12.6 (23) | 15.0 (28) | 40 |
+  | lazy | 0.5 (2) | 1.2 (4) | 4.5 (13) | 13.7 (35) | 3.2 (11) | 10.1 (28) | 16.3 (36) | 28 |
+  | plan | 0.4 (1) | 0.9 (3) | 3.4 (11) | 7.4 (21) | 2.3 (9) | 6.7 (18) | 7.3 (19) | 1 |
+  | plan, limited | 0.4 (1) | 0.9 (3) | 3.4 (11) | 8.0 (21) | 2.4 (9) | 7.8 (18) | 7.4 (19) | 5 |
+  | plan, forecast of a wrong group | 0.4 (1) | 1.0 (3) | 4.3 (11) | 22.5 (58) | 2.7 (9) | 16.0 (33) | 37.0 (105) | 102 |
+  | the same, limited | 0.4 (1) | 1.0 (3) | 4.3 (12) | 15.6 (41) | 2.8 (9) | 13.1 (20) | 17.5 (47) | 46 |
+
+  What moving adds to the best of three rules that never move a running session (today, last week's best site, planned
+  opening), for the limited plan, ± one standard error over the 20 draws:
+
+  | group, number present on average | today | best rule that never moves | pause 0.5 | pause 5 | pause 45 | fixed 100 |
+  |---|---|---|---|---|---|---|
+  | strangers, 1 | 81 | 80 | +35 ± 1 | +23 ± 1 | +0 ± 1 | +1 ± 1 |
+  | strangers, 8 | 114 | 103 | +20 ± 0 | +11 ± 0 | +3 ± 0 | +7 ± 0 |
+  | strangers, 64 | 103 | 103 | +14 ± 0 | +9 ± 0 | +3 ± 0 | +12 ± 0 |
+  | friends, two homes, 4 | 73 | 73 | +30 ± 4 | +25 ± 4 | +14 ± 3 | +17 ± 4 |
+  | friends, 0% in one home, 2 | 95 | 84 | +28 ± 3 | +22 ± 3 | +6 ± 3 | +3 ± 3 |
+  | friends, 50% in one home, 2 | 75 | 60 | +16 ± 2 | +12 ± 1 | +1 ± 1 | −2 ± 1 |
+  | friends, 75% in one home, 4 | 80 | 35 | +4 ± 1 | +3 ± 1 | +1 ± 0 | +0 ± 1 |
+  | friends, 90% in one home, 4 | 43 | 18 | +2 ± 0 | +1 ± 0 | +0 ± 0 | −2 ± 1 |
+
+  - *Few people, not many.* The more people share the session, the less their centre moves: 35 ms for one present on
+    average, 14 for 64. For the whole chat log as one crowd, no schedule of moves saves more than 14 to 15 ms of 95 to
+    105, although the share of East and Southeast Asia runs from 2–4 to 40–56% over the day.
+  - *Cheap moves* (up to pause 0.5): follow, payback, lazy and the plan all keep 89–98% of what moving can save.
+  - *Dear moves:* at pause 45 the plan keeps 35% of it (29% with the limit), at fixed 100 40% (30%), at fixed 1000 5%
+    (3%), while tuned payback, lazy and Follower are at −248 to 10%, worse than never moving in most cases. On average
+    the plan's lead over the best simple rule there is 3 to 7 ms, less than one point of 100 in experience.
+  - *A forecast of the wrong group* does harm when moves are dear, 37 ms above the optimum at fixed 1000 against 17.5
+    for today's rule. The spending limit brings it down to 17.5. With the right forecast the limit costs up to 1.1 ms.
+  - *Natural breaks:* if a move is free every 15 minutes, moving only then is 3.4 ms above the optimum at pause 0.5 and
+    below it at pause 45 (the optimum may not use the breaks). With breaks every hour it is 10.6 above.
+  - *Variants:* longer or heavy-tailed stays, three sites instead of 15 and "all wait for the farthest user" keep the
+    order of the rules. With on-demand accelerator prices, which differ by up to $4.68 an hour between nine regions, the
+    limited plan's lead over planned opening shrinks from 20 to 8 ms (strangers, 4) and stays at 7 to 8 (friends, 50%).
+- **R37, measured teams** (`r37_teams`). 48 public projects on four GitLab servers with at least 200 commits and 5
+  authors whose region is known from their clock, June to November 2026; one session per project, used by whoever is at
+  work (from an hour before the first commit to the last, gaps up to four hours). The first 8 weeks are the log, the
+  next 18 are judged. Every project is one independent measurement. In ms:
+
+  | projects | today | last week's site | rule | pause 0.05 | pause 0.5 | pause 5 | pause 45 | fixed 10 | fixed 100 | fixed 1000 |
+  |---|---|---|---|---|---|---|---|---|---|---|
+  | 11 spread over the world | 21 | 82 | lazy | 12 | 12 | 13 | 18 | 14 | 20 | 21 |
+  | | | | plan, limited | 12 | 12 | 13 | 17 | 14 | 18 | 21 |
+  | | | | optimum | 11 | 12 | 12 | 14 | 12 | 15 | 16 |
+  | 37 mostly in one part | 7 | 34 | lazy | 4 | 4 | 4 | 6 | 5 | 6 | 7 |
+  | | | | plan, limited | 4 | 4 | 4 | 6 | 5 | 6 | 7 |
+  | | | | optimum | 4 | 4 | 4 | 5 | 4 | 5 | 5 |
+
+  - "Spread": at most 60% of the working time of the first 8 weeks in one of three parts of the world. The limited plan
+    saves 8 ± 3 ms per person there at pause 0.5 (at least half a ms in 9 of the 11), 2 ± 2 at fixed 100. In the busier
+    ones it is more: 42 to 18 ms (gstreamer), 41 to 19 (www-gitlab-com), 39 to 27 (cli).
+  - Today's rule is good here, because most of the time only one person is there (0.12 on average). Commits show only
+    part of the time people work: if work begins four hours before the first commit and gaps of up to twelve hours
+    count, today's rule is at 45 ms and the plan at 24.
+  - A forecast adds nothing to the choice of where to open: the first person tells it.
+- **R38, a prototype** (`r38_prototype`). Five processes stand for five regions, each with the weights of a small
+  transformer (12 layers, width 512, random weights); messages wait for half the measured round trip, and a cache for
+  its bytes at 4.2 Gbit/s. Virginia to Frankfurt (round trip 92 ms), the time in which nobody can be answered, in ms:
+
+  | words in the cache | MB | stop and copy | copy ahead | recompute |
+  |---|---|---|---|---|
+  | 250 | 12 | 71 | 47 | 65 |
+  | 1000 | 49 | 144 | 47 | 348 |
+  | 3900 | 192 | 430 | 48 | 3167 |
+
+  After a copy the next 20 words and all their scores are those of a session that never moved, bit for bit; after a
+  recomputation the words are the same and the scores differ by up to 9 · 10⁻⁵. In the busiest twelve hours of
+  gstreamer (R37), with one request per person and minute, today's rule takes 51.7 ms per request and the limited plan
+  43.0 with 3 moves; the round trip plus the computing explains both within 0.3 ms.
+- **R39, network load** (`r39_load`). The same sessions in the project's own cost model (n = 1), with round trips made a
+  metric and a state that is kept when nobody is there, so that no move is free; at the start it sits next to the first
+  user. The size of the state is given in minutes of one user's stream. Load per user-minute above the optimum in %,
+  means over 20 runs (teams: the 11 spread projects); guards as in Step 4, phase TOM at its best β:
+
+  | size of the state | group | first user's site | best site, hindsight | lazy | phase TOM | plan, guarded | proven for phase TOM |
+  |---|---|---|---|---|---|---|---|
+  | 3 minutes | strangers, 4 | 60 | 39 | 7 | 9 | 6 | 15.4 |
+  | | friends, two homes, 2 | 106 | 85 | 5 | 4 | 4 | 10.1 |
+  | | friends, 50% in one home, 2 | 102 | 38 | 5 | 5 | 3 | 9.8 |
+  | | measured teams | 620 | 434 | 34 | 35 | 32 | 19.4 |
+  | 22 minutes | strangers, 4 | 44 | 25 | 16 | 31 | 11 | 7.0 |
+  | | friends, two homes, 2 | 78 | 60 | 17 | 25 | 17 | 6.4 |
+  | | friends, 50% in one home, 2 | 77 | 21 | 18 | 27 | 12 | 6.3 |
+  | | measured teams | 226 | 142 | 73 | 89 | 51 | 7.6 |
+  | 90 minutes | strangers, 4 | 30 | 13 | 23 | 45 | 8 | 6.1 |
+  | | friends, two homes, 2 | 47 | 32 | 30 | 54 | 25 | 6.0 |
+  | | friends, 50% in one home, 2 | 56 | 7 | 29 | 49 | 6 | 6.0 |
+  | | measured teams | 87 | 40 | 86 | 102 | 42 | 6.2 |
+
+  - Twenty-two minutes of a 10 Mbit/s stream are 1.65 GB. With a state worth five days of one user's stream (3.5 GB of a
+    speech model's cache against 64 kbit/s) staying is within 11% of the optimum in four of the six groups, and lazy
+    and phase TOM are worse.
+  - The last column is Theorem 2's ratio for traffic with as many users at once as this has at its peak, the mean over
+    the runs. In the runs phase TOM never exceeds 2.4 times the optimum, nor does any of the guarded rules.
+
+### 5.10 Archived results
 
 Code, tables and reports are under the tag `archive-2026-11`. They answer questions that the current one no longer asks.
 - **R4, R5, the paper's algorithms for placing one chain.** The details that the pseudocode leaves open are parameters,
@@ -1058,13 +1306,17 @@ vnfstroll/              graph, fat-tree, workloads, instances, independent cost 
   reduction.py          chains that follow pages: shapes, paths of unit hops, the lift; the fat-tree as a tree
   online.py             the online policies of model (a) and the guard
   bounds.py             Theorems 1 to 5 and Proposition 5k: statements, proofs, constants, Theorem 1's adversary
+  live.py               one session shared by a changing group, moves priced without distance: rules, exact optimum,
+                        statements (A) to (C) with proofs
   game.py               best possible and worst-case ratios on small graphs, as games over work functions
-experiments/            one script per experiment (r3_tom.py to r35_split.py), which writes its tables to results/;
-                        shared: common.py, scenarios.py (synthetic runs), forecasts.py, measured.py, games.py;
-                        milan.py and sndlib.py condense the measured traffic
-tests/                  237 tests; test_bounds.py, test_online.py, test_predictions.py, test_weighted.py and
+experiments/            one script per experiment (r3_tom.py to r39_load.py), which writes its tables to results/;
+                        shared: common.py, scenarios.py (synthetic runs), forecasts.py, measured.py, games.py,
+                        live_demand.py (who is present in a live session, and the forecast of it); milan.py, sndlib.py
+                        and live_data.py condense the measured inputs
+tests/                  259 tests; test_bounds.py, test_online.py, test_predictions.py, test_weighted.py and
                         test_lifts.py check the theorems against the exact optimum, step by step where a proof has
-                        steps; test_game.py the games; test_experiments.py runs every experiment on small cases;
+                        steps; test_live.py statements (A) to (C); test_game.py the games; test_experiments.py runs
+                        every experiment on small cases;
                         test_measures.py checks what the experiments compute themselves (traffic, forecasts, tables)
 data/                   measured traffic (not in git)
 ```
@@ -1073,11 +1325,11 @@ data/                   measured traffic (not in git)
 
 ```
 python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
-.venv/bin/python -m pytest -q                       # about 65 s; one test needs data/ and is skipped without it
+.venv/bin/python -m pytest -q                       # about 85 s; five tests need data/ and are skipped without it
 ```
 
-**Data.** R27 to R29 need `data/`, which is not in the repository. The sources ask for attribution, given here and
-in the scripts.
+**Data.** R27 to R29 and R36 to R39 need `data/`, which is not in the repository. The sources ask for attribution,
+given here and in the scripts.
 - *Milan* (R27): Telecom Italia, "Telecommunications - SMS, Call, Internet - MI" (doi:10.7910/DVN/EGZHFV) and "Milano
   Grid" (doi:10.7910/DVN/QJWLFU), Harvard Dataverse, version 1.3, [from BigDataChallenge
   contest](http://www.telecomitalia.com/tit/en/bigdatachallenge.html), [ODI node Trento](http://theodi.fbk.eu/);
@@ -1089,11 +1341,20 @@ in the scripts.
   2010), https://sndlib.put.poznan.pl: Abilene, from Y. Zhang's measurements, and GEANT, from Uhlig, Quoitin,
   Lepropre and Balon, ACM SIGCOMM CCR 36(1):83–86, 2006. No licence is stated; the site asks for the citation.
   `experiments/sndlib.py` names the four files to download.
+- *Live sessions* (R36 to R39), counts and times only, collected by `experiments/live_data.py`: how many conversations
+  of WildChat-1M (Zhao et al., ICLR 2024, https://huggingface.co/datasets/allenai/WildChat-1M, Open Data Commons
+  Attribution License 1.0) end in each hour of the fortnights from 2023-05-15 and 2024-02-12, by country (42,507 of
+  49,560 and 19,508 of 21,359 come from the countries used); the median round trips between the regions of one cloud
+  (https://www.cloudping.co, 2026-12-26); and the times and UTC offsets of the commits of 100 public projects on
+  gitlab.com, gitlab.gnome.org, gitlab.freedesktop.org and invent.kde.org from June to November 2026, read through the
+  servers' public interface, without names. Prices of accelerators by region (R36's variants): one H100 on demand
+  (p5.4xlarge), from $6.88 to $11.56 an hour, https://www.devzero.io/instances/aws/p5.4xlarge, seen on 2026-12-26.
 
 ```
 .venv/bin/python -m experiments.milan RAW_DIR data/milan-week.npz                              # 30 s
 .venv/bin/python -m experiments.sndlib abilene.txt ABILENE_MATRICES.tgz data/sndlib/abilene.npz  # 12 s each
 .venv/bin/python -m experiments.sndlib geant.txt GEANT_MATRICES.tgz data/sndlib/geant.npz
+.venv/bin/python -m experiments.live_data chat                    # over an hour; then the same with rtt and teams
 ```
 
   SHA-256 of the condensed files used here (they depend on the numpy version that writes them):
@@ -1102,15 +1363,18 @@ in the scripts.
 2a2a93de8f0841b70f98255740b38aeecb4307b6c912dee1a145d6e71902299b  data/milan-week.npz
 4d868d17160f8e19a506ce64bc426fab61f1d6a63ebd2ef23baf9bd4e4f03206  data/sndlib/abilene.npz
 f4e5e75770f6d8d1cf3ca19b6088eada9cbab01288e57ff569e5274a57a5c469  data/sndlib/geant.npz
+46a6bba3f46c4199c1b68efb2a0838f458c68b3f80358f52ccf383191ef23fc6  data/live/chat_hours.json
+67e3b314c77f89f37333adb864a0fed3ce5962762bd5aa81e0a21a916ea1408f  data/live/rtt.csv
+624926dd6195bf31a2d312ae93ea129e2142dd137cc6809bd9d40dc048f1042a  data/live/teams.jsonl
 ```
 
 **Experiments.** `.venv/bin/python -m experiments.NAME --workers 5`; times on an 8-core Apple M1 with 16 GB and 5
-worker processes. The results do not depend on the number of workers; only R24's tables contain run times, so it
-must run alone.
+worker processes. The results do not depend on the number of workers; only R24's and R38's tables contain run times,
+so these two must run alone (R38 takes no `--workers`).
 
 All of them together take a little under 3 hours: R19 39 min (and 2 min with `--sweep`), R18 25 min, R13 5 min
-(31 min with `--n 5`), R29 13 min, R28 and R22 10 min each, R20 and R21 7 min each, R27, R24, R3, R35 and R14 2 to 4
-min each, the others at most 90 s.
+(31 min with `--n 5`), R29 13 min, R28 and R22 10 min each, R20 and R21 7 min each, R36 5 min, R27, R24, R3, R35, R14
+and R37 to R39 2 to 4 min each, the others at most 90 s.
 
 **Archived work.** Several chains, copies, the paper's placement heuristics and the learned policy are under the tag
 `archive-2026-11`. Check it out into a folder of its own; a plain `git checkout` in this folder would overwrite recorded
@@ -1132,4 +1396,6 @@ git worktree add ../vnf-stroll-2026-11 archive-2026-11
   epoch's length. Splitting an epoch into s intervals does not change the offline optimum: moving within an epoch never
   helps.
 - Links have enough bandwidth, nodes enough capacity for one function each, and moving costs are proportional to the
-  distance moved; a move takes effect at the start of an interval.
+  distance moved (in R36 to R38 they do not depend on it); a move takes effect at the start of an interval.
+- In R36 to R39 a user is as far from a site as the cloud region that stands for their country, US state or UTC offset,
+  and every user-minute counts the same.
